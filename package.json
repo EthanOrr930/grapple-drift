@@ -21,7 +21,8 @@
     "qrcode": "^1.5.4",
     "simplex-noise": "^4.0.3",
     "three": "^0.187.0",
-    "three-mesh-bvh": "^0.10.0"
+    "three-mesh-bvh": "^0.10.0",
+    "tsx": "^4.19.4"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
@@ -30,7 +31,6 @@
     "@types/qrcode": "^1.5.5",
     "@types/three": "^0.187.0",
     "concurrently": "^9.1.2",
-    "tsx": "^4.19.4",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"
   }
