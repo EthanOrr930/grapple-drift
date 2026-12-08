@@ -36,6 +36,16 @@ import {
   sharedLightUniforms,
 } from './world/asteroidWorld';
 import { createRemotePlayerAvatar, RemotePlayerAvatar } from './entities/playerAvatar';
+import {
+  KeybindAction,
+  KEYBIND_GROUPS,
+  formatBindCode,
+  loadKeybindSettings,
+  mouseButtonToCode,
+  resetKeybindSettings,
+  saveKeybindSettings,
+  setActionBind,
+} from './input/keybinds';
 
 // ---------------------------------------------------------------------------
 // Renderer, Scene, Camera, Post-Processing
@@ -136,7 +146,23 @@ const droneVisuals = new Map<string, DroneVisual>();
 const remotePlayers = new Map<string, RemotePlayerAvatar>();
 
 const tracers: Array<{ line: THREE.Line; life: number }> = [];
-const particles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
+const particles: Array<{
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife?: number;
+  gravity?: number;
+  rotSpeed?: number;
+}> = [];
+const depositExplosions: Array<{
+  ring: THREE.Mesh;
+  flash: THREE.Mesh;
+  light: THREE.PointLight;
+  baseIntensity: number;
+  age: number;
+  duration: number;
+  maxRadius: number;
+}> = [];
 
 let room: Room<LexiconRoomState> | null = null;
 let selectedAvatar = Math.floor(Math.random() * AVATAR_STYLES.length);
@@ -396,11 +422,129 @@ const player = {
 };
 
 const keys = new Set<string>();
+let keybindSettings = loadKeybindSettings();
+let listeningBindAction: KeybindAction | null = null;
+let keybindsOpen = false;
+let skipNextKbClick = false;
 let mouseDownLeft = false;
 let pointerLocked = false;
 let bannerTimer = 0;
 let hitmarkerTimer = 0;
 let netSendAccum = 0;
+
+function isActionDown(action: KeybindAction): boolean {
+  const code = keybindSettings.binds[action];
+  if (keys.has(code)) return true;
+  if (action === 'sprint' && code === 'ShiftLeft' && keys.has('ShiftRight')) return true;
+  return false;
+}
+
+function isTypingInField(): boolean {
+  const el = document.activeElement;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function renderKeybindRows() {
+  const sectionsEl = document.getElementById('kb-sections');
+  if (!sectionsEl) return;
+  sectionsEl.innerHTML = '';
+
+  KEYBIND_GROUPS.forEach((group) => {
+    const grpDiv = document.createElement('div');
+    grpDiv.className = 'kb-group';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'kb-group-title';
+    titleEl.textContent = group.title;
+    grpDiv.appendChild(titleEl);
+
+    const gridEl = document.createElement('div');
+    gridEl.className = 'kb-grid';
+
+    group.items.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'kb-row';
+
+      const lbl = document.createElement('span');
+      lbl.className = 'kb-label';
+      lbl.textContent = item.label;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isListening = listeningBindAction === item.action;
+      btn.className = `kb-key-btn${isListening ? ' listening' : ''}`;
+      btn.textContent = isListening ? 'PRESS INPUT...' : formatBindCode(keybindSettings.binds[item.action]);
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        listeningBindAction = item.action;
+        renderKeybindRows();
+      };
+
+      row.appendChild(lbl);
+      row.appendChild(btn);
+      gridEl.appendChild(row);
+    });
+
+    grpDiv.appendChild(gridEl);
+    sectionsEl.appendChild(grpDiv);
+  });
+}
+
+function refreshKeybindUI() {
+  const b = keybindSettings.binds;
+  const f = (a: KeybindAction) => escapeHtml(formatBindCode(b[a]));
+
+  const summary = document.getElementById('controls-summary');
+  if (summary) {
+    const swapLabel = keybindSettings.scrollWheelSwap ? `SCROLL / ${f('swapWeapon')}` : f('swapWeapon');
+    summary.innerHTML =
+      `<b>${f('moveForward')}/${f('moveLeft')}/${f('moveBack')}/${f('moveRight')}</b> Move · ` +
+      `<b>${f('sprint')}</b> Sprint · <b>${f('jump')}</b> Jump<br/>` +
+      `<b>${f('fire')}</b> Shoot · <b>${f('grapple')} / ${f('grappleAlt')}</b> Grapple · ` +
+      `<b>${f('zoom')}</b> Scope / Zoom (2×)<br/>` +
+      `<b>${swapLabel}</b> Swap Weapon · <b>${f('quiz1')}/${f('quiz2')}/${f('quiz3')}/${f('quiz4')}</b> Quiz Choice<br/>` +
+      `<b>${f('reload')}</b> Reload · <b>${f('fastFall')}</b> Fast Fall · <b>${f('flashlight')}</b> Flashlight<br/>` +
+      `<b>${f('scoreboard')}</b> Leaderboard · <b>ESC</b> Menu`;
+  }
+
+  const sbTitle = document.getElementById('sb-title');
+  if (sbTitle) {
+    sbTitle.textContent = `LIVE LAN STANDINGS [${formatBindCode(b.scoreboard)}]`;
+  }
+
+  const shapes = ['▲', '◆', '●', '■'];
+  const qActions: KeybindAction[] = ['quiz1', 'quiz2', 'quiz3', 'quiz4'];
+  document.querySelectorAll<HTMLButtonElement>('.quiz-btn').forEach((btn, idx) => {
+    const shapeEl = btn.querySelector('.q-shape');
+    if (shapeEl && qActions[idx]) {
+      shapeEl.textContent = `${shapes[idx]} [${formatBindCode(b[qActions[idx]])}]`;
+    }
+  });
+
+  const scrollBtn = document.getElementById('btn-kb-scroll');
+  if (scrollBtn) {
+    scrollBtn.textContent = `SCROLL WHEEL SWAP: ${keybindSettings.scrollWheelSwap ? 'ON' : 'OFF'}`;
+  }
+
+  renderKeybindRows();
+}
+
+function openKeybindsModal() {
+  keybindsOpen = true;
+  listeningBindAction = null;
+  refreshKeybindUI();
+  const el = document.getElementById('keybinds-overlay');
+  if (el) el.style.display = 'flex';
+}
+
+function closeKeybindsModal() {
+  keybindsOpen = false;
+  listeningBindAction = null;
+  const el = document.getElementById('keybinds-overlay');
+  if (el) el.style.display = 'none';
+}
 
 // ---------------------------------------------------------------------------
 // UI Helpers
@@ -495,6 +639,85 @@ function spawnImpactParticles(pos: THREE.Vector3, colorHex: number, count = 8) {
       life: 0.35 + Math.random() * 0.25,
     });
   }
+}
+
+const depositCoinGeo = new THREE.OctahedronGeometry(0.28, 0);
+const depositSparkGeo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
+const depositGoldMat = new THREE.MeshBasicMaterial({ color: 0xffab00 });
+const depositMintMat = new THREE.MeshBasicMaterial({ color: 0x00ffaa });
+const depositCyanMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff });
+
+function spawnDepositExplosion(pos: THREE.Vector3, count: number, points: number, colorHex: string) {
+  const burstCount = Math.min(72, 26 + count * 10);
+  const mats = [depositGoldMat, depositGoldMat, depositMintMat, depositCyanMat];
+  const baseSpeed = 10 + Math.min(10, count * 1.4);
+
+  for (let i = 0; i < burstCount; i++) {
+    const isCoin = i % 2 === 0;
+    const m = new THREE.Mesh(isCoin ? depositCoinGeo : depositSparkGeo, mats[i % mats.length]);
+    m.position.copy(pos).add(new THREE.Vector3(0, 0.35, 0));
+    scene.add(m);
+
+    const ang = Math.random() * Math.PI * 2;
+    const elev = (Math.random() - 0.15) * Math.PI * 0.65;
+    const speed = baseSpeed + Math.random() * 14;
+    const life = 0.65 + Math.random() * 0.6;
+    particles.push({
+      mesh: m,
+      vel: new THREE.Vector3(
+        Math.cos(ang) * Math.cos(elev) * speed,
+        Math.max(4, Math.sin(elev) * speed + 7),
+        Math.sin(ang) * Math.cos(elev) * speed
+      ),
+      life,
+      maxLife: life,
+      gravity: 8,
+      rotSpeed: (Math.random() > 0.5 ? 1 : -1) * (6 + Math.random() * 8),
+    });
+  }
+
+  const accentNum = parseInt(colorHex.replace('#', ''), 16) || 0x00e5ff;
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(1.0, 0.18, 10, 40),
+    new THREE.MeshBasicMaterial({
+      color: 0xffab00,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  ring.rotation.x = Math.PI / 2;
+  ring.position.set(pos.x, pos.y + 0.3, pos.z);
+  scene.add(ring);
+
+  const flash = new THREE.Mesh(
+    new THREE.SphereGeometry(1.0, 14, 14),
+    new THREE.MeshBasicMaterial({
+      color: accentNum,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  flash.position.set(pos.x, pos.y + 0.6, pos.z);
+  scene.add(flash);
+
+  const baseIntensity = Math.min(28, 14 + count * 3);
+  const light = new THREE.PointLight(0xffab00, baseIntensity, 45);
+  light.position.set(pos.x, pos.y + 1.0, pos.z);
+  scene.add(light);
+
+  depositExplosions.push({
+    ring,
+    flash,
+    light,
+    baseIntensity,
+    age: 0,
+    duration: 0.72 + Math.min(0.35, count * 0.05),
+    maxRadius: 11 + Math.min(9, count * 1.6),
+  });
+
+  spawnDamagePopup(pos.clone().add(new THREE.Vector3(0, 2.0, 0)), `+${points} PTS (${count} SEALED!)`, '#ffab00');
 }
 
 // ---------------------------------------------------------------------------
@@ -763,13 +986,13 @@ function stepPhysics(dt: number) {
   const fwd = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
   const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
 
-  if (keys.has('KeyW')) moveDir.add(fwd);
-  if (keys.has('KeyS')) moveDir.sub(fwd);
-  if (keys.has('KeyD')) moveDir.add(right);
-  if (keys.has('KeyA')) moveDir.sub(right);
+  if (isActionDown('moveForward')) moveDir.add(fwd);
+  if (isActionDown('moveBack')) moveDir.sub(fwd);
+  if (isActionDown('moveRight')) moveDir.add(right);
+  if (isActionDown('moveLeft')) moveDir.sub(right);
   if (moveDir.lengthSq() > 0) moveDir.normalize();
 
-  const sprinting = keys.has('ShiftLeft') || keys.has('ShiftRight');
+  const sprinting = isActionDown('sprint');
   const maxSpeed = (sprinting ? 23.0 : 15.5) * (isSurge ? 1.25 : 1.0);
   const accel = player.grounded ? 95.0 : 42.0;
 
@@ -790,7 +1013,7 @@ function stepPhysics(dt: number) {
   }
 
   // Gravity & Fast Fall
-  const fastFall = keys.has('KeyC');
+  const fastFall = isActionDown('fastFall');
   player.vel.y -= (fastFall ? 52.0 : 28.0) * dt;
 
   // Coyote Jump + Double Jump (recharged on landing)
@@ -801,7 +1024,7 @@ function stepPhysics(dt: number) {
     player.coyoteTimer = Math.max(0, player.coyoteTimer - dt);
   }
 
-  const jumpDown = keys.has('Space');
+  const jumpDown = isActionDown('jump');
   if (jumpDown && !player.jumpHeld) {
     if (player.coyoteTimer > 0) {
       player.vel.y = 14.5;
@@ -1107,7 +1330,7 @@ async function connectLAN() {
       colorHex: string;
     }) => {
       AudioFX.bankTokens(d.count);
-      spawnImpactParticles(new THREE.Vector3(0, -10.5, 0), 0xffab00, Math.min(28, 10 + d.count * 4));
+      spawnDepositExplosion(new THREE.Vector3(0, -10.5, 0), d.count, d.points, d.colorHex);
       if (d.playerId === room?.sessionId) {
         localWalletTokens = 0;
         localBankedTokens = d.totalBanked;
@@ -1293,10 +1516,17 @@ async function connectLAN() {
       player.ammoByWeapon[wId] = player.ammo;
       player.reloading = false;
       setViewWeapon(wId);
-      showBanner(`EQUIPPED ${WEAPONS[wId].name} [SCROLL / ARROWS TO SWAP]`, WEAPONS[wId].hex, 2.8);
+      const swapHint = keybindSettings.scrollWheelSwap
+        ? `SCROLL / ${formatBindCode(keybindSettings.binds.swapWeapon)}`
+        : formatBindCode(keybindSettings.binds.swapWeapon);
+      showBanner(`EQUIPPED ${WEAPONS[wId].name} [${swapHint} TO SWAP]`, WEAPONS[wId].hex, 2.8);
     } else if (d.subType === 'sentinel') {
       sentinelGraceUntil = 0;
-      showBanner('SENTINEL CORE ACTIVE // 10s PRISM (RELEASE LMB TO SAVE FUEL)', '#ffab00', 3.5);
+      showBanner(
+        `SENTINEL CORE ACTIVE // 10s PRISM (RELEASE ${formatBindCode(keybindSettings.binds.fire)} TO SAVE FUEL)`,
+        '#ffab00',
+        3.5
+      );
     } else if (d.subType === 'overdrive') {
       showBanner('OVERDRIVE ACTIVE // 2X FIRE RATE (15s)', '#ff2a85', 2.5);
     } else {
@@ -1364,7 +1594,12 @@ async function connectLAN() {
         beamFocus = 0;
         beamFuel = BEAM_MAX_FUEL;
         prismGroup.visible = false;
-        showBanner('SENTINEL CORE ACTIVE — [WASD/SPACE/C] FLY · [LMB] PRISM (RELEASE TO SAVE FUEL)', '#ffab00', 4.5);
+        const b = keybindSettings.binds;
+        showBanner(
+          `SENTINEL CORE ACTIVE — [${formatBindCode(b.moveForward)}${formatBindCode(b.moveLeft)}${formatBindCode(b.moveBack)}${formatBindCode(b.moveRight)}/${formatBindCode(b.jump)}/${formatBindCode(b.fastFall)}] FLY · [${formatBindCode(b.fire)}] PRISM (RELEASE TO SAVE FUEL)`,
+          '#ffab00',
+          4.5
+        );
       } else if (wasSpectating && !isSpectating) {
         stopSentinelBeam();
         gunGroup.visible = !isLocalRespawning();
@@ -1877,7 +2112,9 @@ function updateHUD() {
   // Grapple pip
   const gPip = document.getElementById('grapple-pip')!;
   gPip.classList.toggle('active', player.grapple.active);
-  gPip.textContent = player.grapple.active ? 'GRAPPLE LOCKED' : 'GRAPPLE [RMB] READY';
+  gPip.textContent = player.grapple.active
+    ? 'GRAPPLE LOCKED'
+    : `GRAPPLE [${formatBindCode(keybindSettings.binds.grapple)} / ${formatBindCode(keybindSettings.binds.grappleAlt)}] READY`;
 
   // Buff badges
   const now = Date.now();
@@ -1941,7 +2178,7 @@ function updateHUD() {
     document.getElementById('weapon-name')!.textContent = 'PRISM DEATH RAY';
     (document.getElementById('weapon-name') as HTMLElement).style.color = '#ff2a85';
     document.getElementById('weapon-ammo')!.textContent = `${beamFuel.toFixed(1)}s / 10s`;
-    document.getElementById('weapon-timer')!.textContent = '[LMB] FIRE · [RELEASE] SAVE FUEL';
+    document.getElementById('weapon-timer')!.textContent = `[${formatBindCode(keybindSettings.binds.fire)}] FIRE · [RELEASE] SAVE FUEL`;
   } else {
     smEl.style.display = 'none';
     const w = WEAPONS[player.weaponId];
@@ -1950,10 +2187,16 @@ function updateHUD() {
     document.getElementById('weapon-ammo')!.textContent = player.reloading
       ? 'RELOADING...'
       : `${player.ammo} / ${w.magSize}`;
+    const b = keybindSettings.binds;
+    const swapKeys = keybindSettings.scrollWheelSwap
+      ? `SCROLL/${formatBindCode(b.swapWeapon)}`
+      : formatBindCode(b.swapWeapon);
     const swapHint = player.specialWeaponId
-      ? `[SCROLL/ARROWS] SWAP (${player.weaponId === 'pulse' ? WEAPONS[player.specialWeaponId].name : 'PULSE'})`
+      ? `[${swapKeys}] SWAP (${player.weaponId === 'pulse' ? WEAPONS[player.specialWeaponId].name : 'PULSE'})`
       : '';
-    const zoomHint = w.hasScope ? '[HOLD Z] 2X SCOPE' : '[HOLD Z] 2X ZOOM';
+    const zoomHint = w.hasScope
+      ? `[HOLD ${formatBindCode(b.zoom)}] 2X SCOPE`
+      : `[HOLD ${formatBindCode(b.zoom)}] 2X ZOOM`;
     document.getElementById('weapon-timer')!.textContent = swapHint ? `${swapHint} · ${zoomHint}` : zoomHint;
   }
 
@@ -2066,6 +2309,20 @@ function initUI() {
     muteBtn.textContent = `AUDIO: ${AudioFX.muted ? 'OFF' : 'ON'}`;
   };
 
+  document.getElementById('btn-keybinds')!.onclick = () => openKeybindsModal();
+  document.getElementById('btn-kb-close')!.onclick = () => closeKeybindsModal();
+  document.getElementById('btn-kb-reset')!.onclick = () => {
+    keybindSettings = resetKeybindSettings();
+    listeningBindAction = null;
+    refreshKeybindUI();
+  };
+  document.getElementById('btn-kb-scroll')!.onclick = () => {
+    keybindSettings.scrollWheelSwap = !keybindSettings.scrollWheelSwap;
+    saveKeybindSettings(keybindSettings);
+    refreshKeybindUI();
+  };
+  refreshKeybindUI();
+
   document.querySelectorAll<HTMLButtonElement>('.quiz-btn').forEach((btn) => {
     btn.onclick = () => {
       if (!activeQuiz || activeQuiz.answered || !room) return;
@@ -2076,55 +2333,159 @@ function initUI() {
     };
   });
 
+  const handleActionInputDown = (code: string, e: Event) => {
+    if (listeningBindAction !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (code === 'Escape') {
+        listeningBindAction = null;
+        renderKeybindRows();
+      } else {
+        setActionBind(keybindSettings, listeningBindAction, code);
+        listeningBindAction = null;
+        refreshKeybindUI();
+      }
+      return;
+    }
+
+    if (keybindsOpen) {
+      if (code === 'Escape') {
+        e.preventDefault();
+        closeKeybindsModal();
+      }
+      return;
+    }
+
+    const b = keybindSettings.binds;
+    if (activeQuiz && !activeQuiz.answered && room) {
+      let pick = -1;
+      if (code === b.quiz1 || (b.quiz1 === 'Digit1' && code === 'Numpad1')) pick = 0;
+      else if (code === b.quiz2 || (b.quiz2 === 'Digit2' && code === 'Numpad2')) pick = 1;
+      else if (code === b.quiz3 || (b.quiz3 === 'Digit3' && code === 'Numpad3')) pick = 2;
+      else if (code === b.quiz4 || (b.quiz4 === 'Digit4' && code === 'Numpad4')) pick = 3;
+      if (pick >= 0) {
+        e.preventDefault();
+        activeQuiz.answered = true;
+        room.send('quiz_answer', { choiceIndex: pick });
+        return;
+      }
+    }
+    if (activeQuiz || isTypingInField()) return;
+
+    if (code === b.scoreboard) {
+      e.preventDefault();
+      document.getElementById('scoreboard')!.classList.add('show');
+    }
+
+    if (!pointerLocked || isLocalRespawning()) return;
+
+    if (isSpectating) {
+      if (code === b.fire && beamFuel > 0) {
+        beamFiring = true;
+      }
+      return;
+    }
+
+    if (code === b.fire) {
+      mouseDownLeft = true;
+      fireWeapon();
+    } else if (code === b.grapple || code === b.grappleAlt) {
+      tryStartGrapple();
+    } else if (code === b.swapWeapon) {
+      switchLoadout();
+    } else if (code === b.reload) {
+      startReload();
+    } else if (code === b.flashlight) {
+      player.flashlightOn = !player.flashlightOn;
+    }
+  };
+
+  const handleActionInputUp = (code: string) => {
+    const b = keybindSettings.binds;
+    if (code === b.scoreboard) {
+      document.getElementById('scoreboard')!.classList.remove('show');
+    }
+    if (code === b.fire) {
+      mouseDownLeft = false;
+      if (beamFiring) stopSentinelBeam();
+    }
+    if (code === b.grapple || code === b.grappleAlt) {
+      if (!isActionDown('grapple') && !isActionDown('grappleAlt')) {
+        stopGrapple();
+      }
+    }
+  };
+
   document.addEventListener('pointerlockchange', () => {
     pointerLocked = document.pointerLockElement === canvas;
     if (!pointerLocked) {
+      keys.clear();
       mouseDownLeft = false;
       if (beamFiring) stopSentinelBeam();
       zoomAmount = 0;
       stopGrapple();
-      if (!activeQuiz) {
+      document.getElementById('scoreboard')?.classList.remove('show');
+      if (!activeQuiz && !keybindsOpen) {
         document.getElementById('overlay')!.classList.remove('hidden');
       }
     }
   });
 
   document.addEventListener('mousemove', (e) => {
-    if (!pointerLocked || activeQuiz) return;
+    if (!pointerLocked || activeQuiz || keybindsOpen) return;
     const sens = 0.0022 / (1 + zoomAmount);
     player.yaw -= e.movementX * sens;
     player.pitch = Math.max(-Math.PI * 0.48, Math.min(Math.PI * 0.48, player.pitch - e.movementY * sens));
   });
 
+  window.addEventListener(
+    'mousedown',
+    (e) => {
+      if (listeningBindAction !== null) {
+        skipNextKbClick = true;
+        handleActionInputDown(mouseButtonToCode(e.button), e);
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    'click',
+    (e) => {
+      if (skipNextKbClick) {
+        skipNextKbClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    'contextmenu',
+    (e) => {
+      if (listeningBindAction !== null) e.preventDefault();
+    },
+    true
+  );
+
   canvas.addEventListener('mousedown', (e) => {
-    if (activeQuiz) return;
+    if (listeningBindAction !== null || keybindsOpen || activeQuiz) return;
     if (!pointerLocked) {
       if (roomPhase === 'playing' || gameMode === 'gauntlet') {
         canvas.requestPointerLock();
       }
       return;
     }
-    if (isLocalRespawning()) return;
-    if (isSpectating) {
-      if (e.button === 0 && beamFuel > 0) {
-        beamFiring = true;
-      }
-      return;
-    }
-    if (e.button === 0) {
-      mouseDownLeft = true;
-      fireWeapon();
-    } else if (e.button === 2) {
-      tryStartGrapple();
-    }
+    const mCode = mouseButtonToCode(e.button);
+    keys.add(mCode);
+    handleActionInputDown(mCode, e);
   });
 
   window.addEventListener('mouseup', (e) => {
-    if (e.button === 0) {
-      mouseDownLeft = false;
-      if (beamFiring) stopSentinelBeam();
-    }
-    if (e.button === 2) stopGrapple();
+    const mCode = mouseButtonToCode(e.button);
+    keys.delete(mCode);
+    handleActionInputUp(mCode);
   });
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -2143,49 +2504,45 @@ function initUI() {
   window.addEventListener(
     'wheel',
     (e) => {
-      if (!pointerLocked || isSpectating || isLocalRespawning() || !player.specialWeaponId) return;
+      if (
+        !keybindSettings.scrollWheelSwap ||
+        keybindsOpen ||
+        activeQuiz ||
+        !pointerLocked ||
+        isSpectating ||
+        isLocalRespawning() ||
+        !player.specialWeaponId
+      ) {
+        return;
+      }
       if (Math.abs(e.deltaY) > 0) switchLoadout();
     },
     { passive: true }
   );
 
   window.addEventListener('keydown', (e) => {
+    if (isTypingInField() && listeningBindAction === null) return;
+    if (listeningBindAction !== null) {
+      handleActionInputDown(e.code, e);
+      return;
+    }
     keys.add(e.code);
-    if (activeQuiz && !activeQuiz.answered && room) {
-      let pick = -1;
-      if (e.code === 'Digit1' || e.code === 'Numpad1') pick = 0;
-      else if (e.code === 'Digit2' || e.code === 'Numpad2') pick = 1;
-      else if (e.code === 'Digit3' || e.code === 'Numpad3') pick = 2;
-      else if (e.code === 'Digit4' || e.code === 'Numpad4') pick = 3;
-      if (pick >= 0) {
-        e.preventDefault();
-        activeQuiz.answered = true;
-        room.send('quiz_answer', { choiceIndex: pick });
-        return;
-      }
-    }
-    if (activeQuiz) return;
-    if (e.code === 'Tab') {
-      e.preventDefault();
-      document.getElementById('scoreboard')!.classList.add('show');
-    }
-    if (!pointerLocked || isLocalRespawning()) return;
-    if (isSpectating) return;
-    if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
-      e.preventDefault();
-      switchLoadout();
-    }
-    if (e.code === 'KeyE') tryStartGrapple();
-    if (e.code === 'KeyR') startReload();
-    if (e.code === 'KeyF') player.flashlightOn = !player.flashlightOn;
+    if (e.code === keybindSettings.binds.scoreboard) e.preventDefault();
+    if (e.repeat) return;
+    handleActionInputDown(e.code, e);
   });
 
   window.addEventListener('keyup', (e) => {
     keys.delete(e.code);
-    if (e.code === 'Tab') {
-      document.getElementById('scoreboard')!.classList.remove('show');
-    }
-    if (e.code === 'KeyE') stopGrapple();
+    handleActionInputUp(e.code);
+  });
+
+  window.addEventListener('blur', () => {
+    keys.clear();
+    mouseDownLeft = false;
+    if (beamFiring) stopSentinelBeam();
+    stopGrapple();
+    document.getElementById('scoreboard')?.classList.remove('show');
   });
 
   window.addEventListener('resize', () => {
@@ -2231,15 +2588,15 @@ function animate() {
       const fwd = getForwardVector();
       const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
       const fly = new THREE.Vector3();
-      if (keys.has('KeyW')) fly.add(fwd);
-      if (keys.has('KeyS')) fly.sub(fwd);
-      if (keys.has('KeyD')) fly.add(right);
-      if (keys.has('KeyA')) fly.sub(right);
-      if (keys.has('Space')) fly.y += 1;
-      if (keys.has('KeyC')) fly.y -= 1;
+      if (isActionDown('moveForward')) fly.add(fwd);
+      if (isActionDown('moveBack')) fly.sub(fwd);
+      if (isActionDown('moveRight')) fly.add(right);
+      if (isActionDown('moveLeft')) fly.sub(right);
+      if (isActionDown('jump')) fly.y += 1;
+      if (isActionDown('fastFall')) fly.y -= 1;
       if (fly.lengthSq() > 0) fly.normalize();
 
-      const flySpeed = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 36.0 : 22.0;
+      const flySpeed = isActionDown('sprint') ? 36.0 : 22.0;
       player.vel.lerp(fly.multiplyScalar(flySpeed), Math.min(1, dt * 10));
 
       // Last Prism Death Ray firing, recoil, focus, and hitscan damage (10s savable fuel)
@@ -2386,8 +2743,8 @@ function animate() {
   sharedLightUniforms.uFlashDir.value.copy(getForwardVector());
   sharedLightUniforms.uFlashOn.value = !respawning && player.flashlightOn ? 1.0 : 0.0;
 
-  // Dynamic Speed FOV + Z-Key 2x Zoom + Scope Overlay
-  const wantZoom = keys.has('KeyZ') && pointerLocked && !isSpectating && !respawning && !quizOpen && !player.reloading;
+  // Dynamic Speed FOV + 2x Zoom + Scope Overlay
+  const wantZoom = isActionDown('zoom') && pointerLocked && !isSpectating && !respawning && !quizOpen && !player.reloading;
   zoomAmount += ((wantZoom ? 1 : 0) - zoomAmount) * Math.min(1, dt * 12);
   const zoomMult = 1 + zoomAmount;
   const baseFov = respawning
@@ -2602,12 +2959,46 @@ function animate() {
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     p.life -= dt;
-    p.vel.y -= 18 * dt;
+    p.vel.y -= (p.gravity ?? 18) * dt;
     p.mesh.position.addScaledVector(p.vel, dt);
-    p.mesh.scale.setScalar(Math.max(0.01, p.life * 2.2));
+    if (p.rotSpeed) {
+      p.mesh.rotation.y += p.rotSpeed * dt;
+      p.mesh.rotation.x += p.rotSpeed * 0.7 * dt;
+    }
+    const scale = p.maxLife
+      ? Math.max(0.01, (p.life / p.maxLife) * 1.15)
+      : Math.max(0.01, p.life * 2.2);
+    p.mesh.scale.setScalar(scale);
     if (p.life <= 0) {
       scene.remove(p.mesh);
       particles.splice(i, 1);
+    }
+  }
+
+  for (let i = depositExplosions.length - 1; i >= 0; i--) {
+    const ex = depositExplosions[i];
+    ex.age += dt;
+    const progress = Math.min(1, ex.age / ex.duration);
+    const easeOut = 1 - Math.pow(1 - progress, 3);
+    ex.ring.scale.setScalar(1 + easeOut * (ex.maxRadius - 1));
+    (ex.ring.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.92 * (1 - progress));
+
+    const flashT = Math.min(1, progress / 0.55);
+    ex.flash.scale.setScalar(0.8 + flashT * (ex.maxRadius * 0.48));
+    (ex.flash.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.85 * (1 - flashT));
+    ex.flash.visible = flashT < 1;
+
+    ex.light.intensity = Math.max(0, ex.baseIntensity * (1 - progress));
+
+    if (ex.age >= ex.duration) {
+      scene.remove(ex.ring);
+      ex.ring.geometry.dispose();
+      (ex.ring.material as THREE.Material).dispose();
+      scene.remove(ex.flash);
+      ex.flash.geometry.dispose();
+      (ex.flash.material as THREE.Material).dispose();
+      scene.remove(ex.light);
+      depositExplosions.splice(i, 1);
     }
   }
 
