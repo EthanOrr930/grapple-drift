@@ -33,13 +33,20 @@
       <div id="hitmarker"></div>
       <div id="sentinel-meter" style="display:none;">
         <div class="sm-bar-bg"><div id="sm-fuel-fill" class="sm-bar-fill"></div></div>
-        <div id="sm-label" class="sm-label">PRISM 10.0s</div>
+        <div id="sm-label" class="sm-label">FUEL 10.0s</div>
       </div>
+      <div id="zoom-badge" style="display:none;">ZOOM 2.0X</div>
     </div>
 
     <div id="gauntlet-hud" class="hud-pill">
       <div id="gauntlet-timer">TIME 0.00s</div>
       <div id="gauntlet-targets">TARGETS 0 / 5</div>
+    </div>
+
+    <div id="person-tracker" class="hud-pill" style="display:none;">
+      <div class="tracker-title">DRIFTER RADAR</div>
+      <canvas id="tracker-radar" width="136" height="136"></canvas>
+      <div id="tracker-list"></div>
     </div>
 
     <div id="bottom-left">
@@ -63,6 +70,25 @@
     </div>
 
     <div id="round-summary" class="round-summary" style="display:none;"></div>
+
+    <div id="respawn-overlay" style="display:none;">
+      <div id="respawn-reason" class="respawn-reason">ELIMINATED</div>
+      <div id="respawn-timer" class="respawn-timer">RESPAWNING IN 5.0s</div>
+      <div id="respawn-target" class="respawn-target">SPAWNING ON RANDOM ASTEROID</div>
+    </div>
+
+    <div id="scope-overlay" style="display:none;">
+      <div class="scope-lens">
+        <div class="scope-h-line"></div>
+        <div class="scope-v-line"></div>
+        <div class="scope-ticks-h"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+        <div class="scope-ticks-v"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+        <div class="scope-center-dot"></div>
+        <div id="scope-weapon" class="scope-tag scope-tl">VOID MARKSMAN</div>
+        <div id="scope-zoom" class="scope-tag scope-bl">ZOOM 2.0X</div>
+        <div id="scope-range" class="scope-tag scope-br">---m</div>
+      </div>
+    </div>
 
     <div id="weapon-hud" class="hud-pill">
       <div id="weapon-name">PULSE PISTOL</div>
@@ -94,7 +120,8 @@
         <h1 class="overlay-title">LEXICON // DRIFT</h1>
         <p class="overlay-sub">
           Grapple across 6 procedural Marching Cubes asteroids, shatter semantic word crystals (3 hits),
-          tag rivals to knock tokens loose, and lock the best-fit word into the Central Atrium ring.
+          grab the Sentinel Core atop the Central Atrium for 10s of Prism power, and lock higher-fit words
+          into the Atrium ring to upgrade your best match.
         </p>
 
         <label class="field-label" for="player-name-input">CALLSIGN</label>
@@ -120,11 +147,11 @@
         </div>
 
         <div class="btn-row">
-          <button id="btn-new-seed" class="btn">NEW SEED</button>
-          <button id="btn-next-round" class="btn">NEXT PHRASE</button>
+          <button id="btn-new-seed" class="btn" style="display:none;">NEW SEED</button>
+          <button id="btn-next-round" class="btn" style="display:none;">NEXT PHRASE</button>
+          <button id="btn-reset-scores" class="btn" style="display:none;">RESET SCORES</button>
           <button id="btn-bloom" class="btn">BLOOM: ON</button>
           <button id="btn-mute" class="btn">AUDIO: ON</button>
-          <a class="btn" href="/projector.html" target="_blank">PROJECTOR</a>
         </div>
       </div>
 
@@ -134,7 +161,8 @@
         <img id="lan-qr" class="qr-img" alt="LAN QR Code" style="display:none;" />
         <div class="controls-list">
           <b>WASD</b> Move · <b>SHIFT</b> Sprint · <b>SPACE</b> Jump<br/>
-          <b>LMB</b> Shoot · <b>RMB / E</b> Grapple · <b>C</b> Fast Fall<br/>
+          <b>LMB</b> Shoot · <b>RMB / E</b> Grapple · <b>Z</b> Scope / Zoom (2×)<br/>
+          <b>SCROLL / ARROWS</b> Swap Weapon · <b>C</b> Fast Fall<br/>
           <b>R</b> Reload · <b>Q / G</b> Drop Token · <b>F</b> Flashlight<br/>
           <b>TAB</b> Live LAN Leaderboard · <b>ESC</b> Menu
         </div>

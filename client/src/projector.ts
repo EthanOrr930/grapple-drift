@@ -90,8 +90,7 @@ async function init() {
   const wsHost = targetPort ? `${location.hostname}:${targetPort}` : location.hostname;
   const client = new Client(`${wsProto}://${wsHost}`);
   room = await client.joinOrCreate<LexiconRoomState>('lexicon', {
-    name: 'PROJECTOR',
-    avatarIndex: 0,
+    isProjector: true,
   });
 
   room.onMessage('round_captured', (d: { playerName: string; word: string; fit: number; points: number }) => {
@@ -120,8 +119,8 @@ async function init() {
 
     const playersArr: Array<{ name: string; colorHex: string; carriedWord: string; score: number }> = [];
     const activeIds = new Set<string>();
+    const nowProj = Date.now();
     state.players.forEach((p, id) => {
-      if (p.name === 'PROJECTOR') return;
       activeIds.add(id);
       playersArr.push({
         name: p.name,
@@ -135,11 +134,16 @@ async function init() {
         av = createRemotePlayerAvatar(id, p.name, p.avatarIndex, p.colorHex, scene);
         remotePlayers.set(id, av);
       }
+      const alive = p.hp > 0 && p.respawnUntil <= nowProj;
+      av.group.visible = alive;
+      av.grappleLine.visible = alive && !p.spectating && p.grappleActive;
       av.updateFromState(0.05, {
         x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed,
         weaponId: p.weaponId, carriedWord: p.carriedWord, carriedColor: p.carriedColor,
-        grappleActive: p.grappleActive, gx: p.gx, gy: p.gy, gz: p.gz,
-        name: p.name, colorHex: p.colorHex,
+        grappleActive: alive && !p.spectating && p.grappleActive, gx: p.gx, gy: p.gy, gz: p.gz,
+        name: p.name, colorHex: p.colorHex, spectating: alive && p.spectating,
+        beamActive: alive && p.beamActive, beamFocus: p.beamFocus,
+        beamEx: p.beamEx, beamEy: p.beamEy, beamEz: p.beamEz,
       });
     });
 
@@ -186,10 +190,6 @@ async function init() {
       }
     }
   });
-
-  document.getElementById('btn-proj-seed')!.onclick = () => room?.send('new_seed');
-  document.getElementById('btn-proj-round')!.onclick = () => room?.send('next_round');
-  document.getElementById('btn-proj-reset')!.onclick = () => room?.send('reset_scores');
 }
 
 window.addEventListener('resize', () => {

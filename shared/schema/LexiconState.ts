@@ -35,6 +35,7 @@ export class PlayerState extends Schema {
   @type('number') hp: number = 6;
   @type('number') maxHp: number = 6;
   @type('number') invulnUntil: number = 0;
+  @type('number') respawnUntil: number = 0;
 
   @type('boolean') spectating: boolean = false;
   @type('string') extractedWord: string = '';

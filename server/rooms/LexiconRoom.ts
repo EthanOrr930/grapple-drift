@@ -24,17 +24,129 @@ interface JoinOptions {
   name?: string;
   avatarIndex?: number;
   seed?: number;
+  isProjector?: boolean;
 }
 
 export class LexiconRoom extends Room {
   state = new LexiconRoomState();
-  maxClients = 12;
+  maxClients = 32;
   private asteroids: AsteroidFieldData[] = [];
   private droppedSeq = 0;
   private phraseDeck: number[] = [];
   private carriedOrigin = new Map<string, { x: number; y: number; z: number }>();
   private c4Seq = 0;
   private lastC4Throw = new Map<string, number>();
+  private projectorClients = new Set<string>();
+  private pendingSpawnMode = new Map<string, 'asteroid' | 'atrium'>();
+  private roundIntermissionUntil = 0;
+  private allLockedTriggered = false;
+
+  private isHost(client: Client): boolean {
+    return (
+      Boolean(this.state.hostId) &&
+      client.sessionId === this.state.hostId &&
+      !this.projectorClients.has(client.sessionId)
+    );
+  }
+
+  private isDead(p: PlayerState, now = Date.now()): boolean {
+    return p.respawnUntil > now || p.hp <= 0;
+  }
+
+  private getAtriumSpawn(slot: number): { x: number; y: number; z: number; yaw: number; label: string } {
+    const ang = ((slot % 6) / 6) * Math.PI * 2;
+    const x = Math.cos(ang) * 14;
+    const y = -9.5;
+    const z = Math.sin(ang) * 14;
+    return { x, y, z, yaw: Math.atan2(x, z), label: 'CENTRAL ATRIUM' };
+  }
+
+  private pickRandomOuterAsteroidSpawn(): { x: number; y: number; z: number; yaw: number; label: string } {
+    const outer = this.asteroids.slice(1);
+    if (outer.length === 0) {
+      return this.getAtriumSpawn(Math.floor(Math.random() * 6));
+    }
+    const ast = outer[Math.floor(Math.random() * outer.length)];
+    const baseAng = Math.atan2(-ast.center.z, -ast.center.x);
+    const ang = baseAng + (Math.random() - 0.5) * 1.8;
+    const dist = ast.outerRadius + 5.5;
+    let x = ast.center.x + Math.cos(ang) * dist;
+    let y = ast.center.y + 4.5 + (Math.random() - 0.5) * 6.0;
+    let z = ast.center.z + Math.sin(ang) * dist;
+    const outLen = Math.hypot(x - ast.center.x, y - ast.center.y, z - ast.center.z) || 1;
+    const ox = (x - ast.center.x) / outLen;
+    const oy = (y - ast.center.y) / outLen;
+    const oz = (z - ast.center.z) / outLen;
+    for (let step = 0; step < 6; step++) {
+      if (sampleWorldField(this.asteroids, x, y, z).val < -0.6) break;
+      x += ox * 2.5;
+      y += oy * 2.5;
+      z += oz * 2.5;
+    }
+    return { x, y, z, yaw: Math.atan2(x, z), label: ast.name };
+  }
+
+  private killPlayerToRespawn(target: PlayerState, reason: string, dropAtPos: boolean) {
+    if (target.carriedWord) {
+      const orig = this.carriedOrigin.get(target.id) || { x: target.x, y: target.y + 0.5, z: target.z };
+      if (dropAtPos) {
+        this.spawnDroppedToken(
+          target.carriedWord,
+          target.carriedTheme,
+          target.carriedFit,
+          target.carriedColor,
+          target.x,
+          target.y + 0.5,
+          target.z,
+          orig.x,
+          orig.y,
+          orig.z,
+          true
+        );
+      } else {
+        this.spawnDroppedToken(
+          target.carriedWord,
+          target.carriedTheme,
+          target.carriedFit,
+          target.carriedColor,
+          orig.x,
+          orig.y,
+          orig.z,
+          orig.x,
+          orig.y,
+          orig.z,
+          false
+        );
+      }
+      this.carriedOrigin.delete(target.id);
+      target.carriedWord = '';
+      target.carriedTheme = '';
+      target.carriedFit = 0;
+      target.carriedColor = '';
+    }
+
+    target.spectating = false;
+    target.beamActive = false;
+    target.beamFocus = 0;
+    target.weaponId = 'pulse';
+    target.specialWeaponId = '';
+    target.weaponExpiresAt = 0;
+    target.maxHp = 6;
+    target.hp = 0;
+    target.grappleActive = false;
+    target.respawnUntil = Date.now() + 5000;
+    this.pendingSpawnMode.set(target.id, 'asteroid');
+
+    const targetClient = this.clients.find((c) => c.sessionId === target.id);
+    if (targetClient) {
+      targetClient.send('player_respawn', {
+        reason,
+        respawnSeconds: 5,
+        spawnTarget: 'RANDOM ASTEROID',
+        isRoundEnd: false,
+      });
+    }
+  }
 
   private drawNextRoundIndex(): number {
     if (this.phraseDeck.length === 0) {
@@ -50,7 +162,7 @@ export class LexiconRoom extends Room {
   private pickAvailableAvatar(preferred: number, excludeId?: string): number {
     const taken = new Set<number>();
     this.state.players.forEach((p: PlayerState, id: string) => {
-      if (id !== excludeId && p.name !== 'PROJECTOR') {
+      if (id !== excludeId) {
         taken.add(p.avatarIndex);
       }
     });
@@ -64,7 +176,7 @@ export class LexiconRoom extends Room {
 
   onCreate(options: { seed?: number }) {
     this.state.phase = 'lobby';
-    this.state.roundTimeRemaining = 300;
+    this.state.roundTimeRemaining = 180;
     this.state.worldSeed = typeof options?.seed === 'number' ? options.seed : 4072;
     this.state.roundIndex = this.drawNextRoundIndex();
 
@@ -75,7 +187,7 @@ export class LexiconRoom extends Room {
 
     this.onMessage('move', (client, data) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || !data) return;
+      if (!p || !data || this.isDead(p)) return;
       p.x = Number(data.x) || 0;
       p.y = Number(data.y) || 0;
       p.z = Number(data.z) || 0;
@@ -89,7 +201,7 @@ export class LexiconRoom extends Room {
     });
 
     this.onMessage('fire_fx', (client, data) => {
-      if (!data) return;
+      if (!data || !this.state.players.has(client.sessionId)) return;
       this.broadcast(
         'fire_fx',
         {
@@ -109,7 +221,7 @@ export class LexiconRoom extends Room {
     this.onMessage('damage_token', (client, data: { tokenId: string; dmg?: number }) => {
       const p = this.state.players.get(client.sessionId);
       const tok = data?.tokenId ? this.state.tokens.get(data.tokenId) : undefined;
-      if (!p || p.spectating || !tok) return;
+      if (!p || p.spectating || !tok || this.isDead(p)) return;
 
       const dmg = Math.max(1, Math.min(5, Number(data.dmg) || 1));
       tok.hp = Math.max(0, tok.hp - dmg);
@@ -155,7 +267,7 @@ export class LexiconRoom extends Room {
 
     this.onMessage('drop_token', (client, data?: { x?: number; y?: number; z?: number }) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || !p.carriedWord) return;
+      if (!p || !p.carriedWord || this.isDead(p)) return;
       const dx = typeof data?.x === 'number' ? data.x : p.x;
       const dy = typeof data?.y === 'number' ? data.y : p.y;
       const dz = typeof data?.z === 'number' ? data.z : p.z;
@@ -171,10 +283,10 @@ export class LexiconRoom extends Room {
       (client, data: { targetId: string; dmg?: number; headshot?: boolean; dirX?: number; dirY?: number; dirZ?: number }) => {
         const attacker = this.state.players.get(client.sessionId);
         const target = data?.targetId ? this.state.players.get(data.targetId) : undefined;
-        if (!attacker || !target || attacker.id === target.id) return;
-        if (attacker.spectating) return;
-
         const now = Date.now();
+        if (!attacker || !target || attacker.id === target.id) return;
+        if (attacker.spectating || this.isDead(attacker, now) || this.isDead(target, now)) return;
+
         if (now < target.invulnUntil) return;
 
         const inDome = (x: number, y: number, z: number) =>
@@ -184,7 +296,7 @@ export class LexiconRoom extends Room {
           return;
         }
 
-        const rawDmg = Math.max(1, Math.min(12, Number(data.dmg) || 1));
+        const rawDmg = Math.max(1, Math.min(18, Number(data.dmg) || 1));
         const dmg = target.spectating ? (rawDmg >= 6 ? 2 : 1) : rawDmg;
         target.hp = Math.max(0, target.hp - dmg);
 
@@ -205,64 +317,17 @@ export class LexiconRoom extends Room {
           const distance = Math.round(
             Math.hypot(attacker.x - target.x, attacker.y - target.y, attacker.z - target.z)
           );
+          const wasSentinel = target.spectating;
           attacker.score += 150;
           attacker.tags += 1;
 
-          if (target.spectating) {
-            // Giant Sentinel respawns above the center dome
-            target.hp = 2;
-            target.maxHp = 2;
-            target.beamActive = false;
-            target.beamFocus = 0;
-            target.invulnUntil = now + 2000;
-            target.x = 0;
-            target.y = 56;
-            target.z = 0;
-            if (targetClient) {
-              targetClient.send('player_respawn', {
-                reason: `SENTINEL DOWNED BY ${attacker.name.toUpperCase()}`,
-                sentinel: true,
-              });
-            }
-          } else {
-            if (target.carriedWord) {
-              const orig = this.carriedOrigin.get(target.id) || { x: target.x, y: target.y + 0.5, z: target.z };
-              this.spawnDroppedToken(
-                target.carriedWord,
-                target.carriedTheme,
-                target.carriedFit,
-                target.carriedColor,
-                target.x,
-                target.y + 0.5,
-                target.z,
-                orig.x,
-                orig.y,
-                orig.z
-              );
-              this.carriedOrigin.delete(target.id);
-              target.carriedWord = '';
-              target.carriedTheme = '';
-              target.carriedFit = 0;
-              target.carriedColor = '';
-            }
-
-            target.weaponId = 'pulse';
-            target.specialWeaponId = '';
-            target.weaponExpiresAt = 0;
-            target.hp = target.maxHp;
-            target.invulnUntil = now + 2000;
-            target.x = 0;
-            target.y = -9.5;
-            target.z = 14;
-            target.grappleActive = false;
-
-            if (targetClient) {
-              targetClient.send('player_respawn', {
-                reason: `TAGGED BY ${attacker.name.toUpperCase()}`,
-                sentinel: false,
-              });
-            }
-          }
+          this.killPlayerToRespawn(
+            target,
+            wasSentinel
+              ? `SENTINEL DOWNED BY ${attacker.name.toUpperCase()}`
+              : `TAGGED BY ${attacker.name.toUpperCase()}`,
+            true
+          );
 
           this.broadcast('tag_feed', {
             attackerName: attacker.name,
@@ -277,7 +342,7 @@ export class LexiconRoom extends Room {
     this.onMessage('claim_pickup', (client, data: { pickupId: string }) => {
       const p = this.state.players.get(client.sessionId);
       const pk = data?.pickupId ? this.state.pickups.get(data.pickupId) : undefined;
-      if (!p || p.spectating || !pk) return;
+      if (!p || p.spectating || !pk || this.isDead(p)) return;
 
       const now = Date.now();
       if (now < pk.cooldownUntil) return;
@@ -291,19 +356,45 @@ export class LexiconRoom extends Room {
         p.weaponExpiresAt = 0;
         client.send('pickup_granted', { kind: 'weapon', subType: wId });
       } else if (pk.kind === 'powerup') {
-        pk.cooldownUntil = now + 18000;
-        if (pk.subType === 'overdrive') {
-          p.overdriveUntil = now + 15000;
+        if (pk.subType === 'sentinel') {
+          pk.cooldownUntil = now + 30000;
+          p.spectating = true;
+          p.hp = 2;
+          p.maxHp = 2;
+          p.beamActive = false;
+          p.beamFocus = 0;
+          p.grappleActive = false;
         } else {
-          p.surgeUntil = now + 15000;
+          pk.cooldownUntil = now + 18000;
+          if (pk.subType === 'overdrive') {
+            p.overdriveUntil = now + 15000;
+          } else {
+            p.surgeUntil = now + 15000;
+          }
         }
         client.send('pickup_granted', { kind: 'powerup', subType: pk.subType });
       }
     });
 
+    this.onMessage('sentinel_expire', (client, data?: { x?: number; y?: number; z?: number }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p || !p.spectating || this.isDead(p)) return;
+      p.spectating = false;
+      p.beamActive = false;
+      p.beamFocus = 0;
+      p.maxHp = 6;
+      p.hp = 6;
+      p.grappleActive = false;
+      if (data && Number.isFinite(data.x) && Number.isFinite(data.y) && Number.isFinite(data.z)) {
+        p.x = Number(data.x);
+        p.y = Number(data.y);
+        p.z = Number(data.z);
+      }
+    });
+
     this.onMessage('switch_weapon', (client, data: { weaponId: string }) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || p.spectating || !data?.weaponId) return;
+      if (!p || p.spectating || !data?.weaponId || this.isDead(p)) return;
       if (data.weaponId === 'pulse' || data.weaponId === p.specialWeaponId) {
         p.weaponId = data.weaponId;
       }
@@ -311,44 +402,13 @@ export class LexiconRoom extends Room {
 
     this.onMessage('void_death', (client) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || p.spectating) return;
-      if (p.carriedWord) {
-        const orig = this.carriedOrigin.get(p.id) || { x: 0, y: -9.5, z: 14 };
-        this.spawnDroppedToken(
-          p.carriedWord,
-          p.carriedTheme,
-          p.carriedFit,
-          p.carriedColor,
-          orig.x,
-          orig.y,
-          orig.z,
-          orig.x,
-          orig.y,
-          orig.z,
-          false
-        );
-        this.carriedOrigin.delete(p.id);
-        p.carriedWord = '';
-        p.carriedTheme = '';
-        p.carriedFit = 0;
-        p.carriedColor = '';
-      }
-      p.specialWeaponId = '';
-      p.weaponId = 'pulse';
-      p.weaponExpiresAt = 0;
-      p.hp = p.maxHp;
-      p.weaponId = 'pulse';
-      p.specialWeaponId = '';
-      p.weaponExpiresAt = 0;
-      p.grappleActive = false;
-      p.x = 0;
-      p.y = -9.5;
-      p.z = 14;
+      if (!p || this.isDead(p)) return;
+      this.killPlayerToRespawn(p, 'VOID DRIFT — TOKEN RETURNED TO SPAWN', false);
     });
 
     this.onMessage('beam_state', (client, data: { active: boolean; focus: number; ex: number; ey: number; ez: number }) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || !p.spectating || !data) return;
+      if (!p || !p.spectating || !data || this.isDead(p)) return;
       p.beamActive = Boolean(data.active);
       p.beamFocus = Math.max(0, Math.min(1, Number(data.focus) || 0));
       p.beamEx = Number(data.ex) || 0;
@@ -357,26 +417,27 @@ export class LexiconRoom extends Room {
     });
 
     this.onMessage('beam_hit', (client, data: { targetId: string }) => {
+      const now = Date.now();
       const p = this.state.players.get(client.sessionId);
       const target = data?.targetId ? this.state.players.get(data.targetId) : undefined;
-      if (!p || !p.spectating || !p.beamActive || p.beamFocus < 0.85) return;
-      if (!target || target.spectating || target.name === 'PROJECTOR') return;
+      if (!p || !p.spectating || !p.beamActive || p.beamFocus < 0.85 || this.isDead(p, now)) return;
+      if (!target || target.id === p.id || this.isDead(target, now)) return;
 
-      const now = Date.now();
       if (now < target.invulnUntil) return;
       const inDome = (x: number, y: number, z: number) => Math.hypot(x, z) < 19.5 && y > -16 && y < 14;
-      if (inDome(target.x, target.y, target.z)) {
+      if (!target.spectating && inDome(target.x, target.y, target.z)) {
         client.send('immune_hit', {});
         return;
       }
 
-      target.hp = Math.max(0, target.hp - 2);
+      const dmg = target.spectating ? 1 : 2;
+      target.hp = Math.max(0, target.hp - dmg);
       const targetClient = this.clients.find((c) => c.sessionId === target.id);
       if (targetClient) {
         targetClient.send('player_hit', {
           attackerId: p.id,
           attackerName: p.name,
-          dmg: 2,
+          dmg,
           headshot: false,
           dirX: 0,
           dirY: 0.2,
@@ -386,38 +447,18 @@ export class LexiconRoom extends Room {
 
       if (target.hp <= 0) {
         const dist = Math.round(Math.hypot(p.x - target.x, p.y - target.y, p.z - target.z));
+        const wasSentinel = target.spectating;
         p.score += 150;
         p.tags += 1;
 
-        if (target.carriedWord) {
-          const orig = this.carriedOrigin.get(target.id) || { x: target.x, y: target.y + 0.5, z: target.z };
-          this.spawnDroppedToken(
-            target.carriedWord, target.carriedTheme, target.carriedFit, target.carriedColor,
-            target.x, target.y + 0.5, target.z, orig.x, orig.y, orig.z
-          );
-          this.carriedOrigin.delete(target.id);
-          target.carriedWord = '';
-          target.carriedTheme = '';
-          target.carriedFit = 0;
-          target.carriedColor = '';
-        }
+        this.killPlayerToRespawn(
+          target,
+          wasSentinel
+            ? `PRISM VAPORIZED BY SENTINEL ${p.name.toUpperCase()}`
+            : `PRISM BEAMED BY SENTINEL ${p.name.toUpperCase()}`,
+          true
+        );
 
-        target.weaponId = 'pulse';
-        target.specialWeaponId = '';
-        target.weaponExpiresAt = 0;
-        target.hp = target.maxHp;
-        target.invulnUntil = now + 2000;
-        target.x = 0;
-        target.y = -9.5;
-        target.z = 14;
-        target.grappleActive = false;
-
-        if (targetClient) {
-          targetClient.send('player_respawn', {
-            reason: `PRISM BEAMED BY SENTINEL ${p.name.toUpperCase()}`,
-            sentinel: false,
-          });
-        }
         this.broadcast('tag_feed', {
           attackerName: `${p.name} [PRISM]`,
           targetName: target.name,
@@ -430,7 +471,7 @@ export class LexiconRoom extends Room {
     this.onMessage('damage_drone', (client, data: { droneId: string; dmg?: number }) => {
       const p = this.state.players.get(client.sessionId);
       const d = data?.droneId ? this.state.drones.get(data.droneId) : undefined;
-      if (!p || !d || d.respawnUntil > Date.now()) return;
+      if (!p || !d || d.respawnUntil > Date.now() || this.isDead(p)) return;
 
       d.hp = Math.max(0, d.hp - Math.max(1, Number(data.dmg) || 1));
       if (d.hp <= 0) {
@@ -445,7 +486,7 @@ export class LexiconRoom extends Room {
 
     this.onMessage('capture_token', (client) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || p.spectating || !p.carriedWord) return;
+      if (!p || p.spectating || !p.carriedWord || this.isDead(p)) return;
 
       // Verify proximity to Atrium Capture Ring (center 0, -10.5, 0)
       const distXZ = Math.hypot(p.x, p.z);
@@ -458,50 +499,63 @@ export class LexiconRoom extends Room {
       const fit = p.carriedFit;
       const word = p.carriedWord;
       const isOptimal = fit >= best.fit - 0.05;
-      const points = Math.round(fit * 500) + (isOptimal ? 250 : 100);
+
+      let points = 25;
+      let upgraded = false;
+      let keptPrevious = false;
+      if (!p.extractedWord) {
+        points = Math.round(fit * 500) + (isOptimal ? 250 : 100);
+        p.extractedWord = word;
+        p.extractedFit = fit;
+      } else if (fit > p.extractedFit) {
+        points = Math.max(50, Math.round((fit - p.extractedFit) * 600) + (isOptimal ? 200 : 50));
+        p.extractedWord = word;
+        p.extractedFit = fit;
+        upgraded = true;
+      } else {
+        keptPrevious = true;
+      }
 
       p.score += points;
       p.captures += 1;
       this.state.totalCaptures += 1;
 
-      p.extractedWord = word;
-      p.extractedFit = fit;
-      p.spectating = true;
-      p.hp = 2;
-      p.maxHp = 2;
-      p.x = 0;
-      p.y = 56;
-      p.z = 0;
-      p.grappleActive = false;
-
+      this.carriedOrigin.delete(p.id);
       p.carriedWord = '';
       p.carriedTheme = '';
       p.carriedFit = 0;
       p.carriedColor = '';
 
       const activePlayers = this.getActivePlayers();
-      const extractedCount = activePlayers.filter((pl) => pl.spectating).length;
+      const lockedCount = activePlayers.filter((pl) => Boolean(pl.extractedWord)).length;
 
-      this.state.lastBanner = `${p.name} locked "${word.toUpperCase()}" (${extractedCount}/${activePlayers.length})`;
+      this.state.lastBanner = keptPrevious
+        ? `${p.name} kept best "${p.extractedWord.toUpperCase()}" (${Math.round(p.extractedFit * 100)}%)`
+        : `${p.name} locked "${word.toUpperCase()}" (${lockedCount}/${activePlayers.length})`;
 
       this.broadcast('round_captured', {
         playerId: client.sessionId,
         playerName: p.name,
         word,
         fit,
+        bestLockedWord: p.extractedWord,
+        bestLockedFit: p.extractedFit,
         bestWord: best.word,
         bestFit: best.fit,
         phrase: round.phrase,
         points,
         isOptimal,
-        extractedCount,
+        upgraded,
+        keptPrevious,
+        extractedCount: lockedCount,
         totalPlayers: activePlayers.length,
       });
 
       this.checkRoundComplete();
     });
 
-    this.onMessage('new_seed', (_client, data?: { seed?: number }) => {
+    this.onMessage('new_seed', (client, data?: { seed?: number }) => {
+      if (!this.isHost(client)) return;
       const nextSeed = typeof data?.seed === 'number'
         ? data.seed
         : Math.floor(1000 + Math.random() * 9000);
@@ -525,28 +579,28 @@ export class LexiconRoom extends Room {
     });
 
     this.onMessage('start_match', (client) => {
-      if (client.sessionId !== this.state.hostId) return;
+      if (!this.isHost(client)) return;
       if (this.state.phase === 'playing') return;
       this.state.phase = 'playing';
-      this.state.roundTimeRemaining = 300;
+      this.allLockedTriggered = false;
+      this.state.roundTimeRemaining = 180;
       this.state.roundIndex = this.drawNextRoundIndex();
-      this.resetPlayersForNewRound();
+      this.resetPlayersForNewRound(false);
       this.spawnRoundTokens();
       this.broadcast('match_started', { seed: this.state.worldSeed });
     });
 
     this.onMessage('next_round', (client) => {
-      if (this.state.hostId && client.sessionId !== this.state.hostId) {
-        const sender = this.state.players.get(client.sessionId);
-        if (sender?.name !== 'PROJECTOR') return;
-      }
-      this.resetPlayersForNewRound();
-      this.state.roundTimeRemaining = 300;
+      if (!this.isHost(client)) return;
+      this.allLockedTriggered = false;
+      this.state.roundTimeRemaining = 180;
       this.state.roundIndex = this.drawNextRoundIndex();
       this.spawnRoundTokens();
+      this.resetPlayersForNewRound(true);
     });
 
-    this.onMessage('reset_scores', () => {
+    this.onMessage('reset_scores', (client) => {
+      if (!this.isHost(client)) return;
       this.state.players.forEach((p: PlayerState) => {
         p.score = 0;
         p.captures = 0;
@@ -557,6 +611,11 @@ export class LexiconRoom extends Room {
   }
 
   onJoin(client: Client, options: JoinOptions) {
+    if (options?.isProjector) {
+      this.projectorClients.add(client.sessionId);
+      return;
+    }
+
     const p = new PlayerState();
     p.id = client.sessionId;
     const rawName = (options?.name || '').trim().slice(0, 18);
@@ -566,30 +625,41 @@ export class LexiconRoom extends Room {
       typeof options?.avatarIndex === 'number'
         ? options.avatarIndex
         : this.state.players.size;
-    const idx = p.name === 'PROJECTOR' ? 0 : this.pickAvailableAvatar(requestedIdx);
+    const idx = this.pickAvailableAvatar(requestedIdx);
     p.avatarIndex = idx;
     p.colorHex = AVATAR_STYLES[idx].colorHex;
 
-    if (p.name !== 'PROJECTOR' && !this.state.hostId) {
+    if (!this.state.hostId) {
       this.state.hostId = client.sessionId;
     }
 
-    const slot = this.state.players.size % 6;
-    const ang = (slot / 6) * Math.PI * 2;
-    p.x = Math.cos(ang) * 14;
-    p.y = -9.5;
-    p.z = Math.sin(ang) * 14;
-    p.yaw = Math.atan2(p.x, p.z);
+    const sp = this.getAtriumSpawn(this.state.players.size);
+    p.x = sp.x;
+    p.y = sp.y;
+    p.z = sp.z;
+    p.yaw = sp.yaw;
+
+    if (this.roundIntermissionUntil > Date.now()) {
+      p.hp = 0;
+      p.respawnUntil = this.roundIntermissionUntil;
+      this.pendingSpawnMode.set(client.sessionId, 'atrium');
+    }
 
     this.state.players.set(client.sessionId, p);
   }
 
   onLeave(client: Client) {
+    if (this.projectorClients.delete(client.sessionId)) {
+      return;
+    }
+
     const p = this.state.players.get(client.sessionId);
     if (p && p.carriedWord) {
       this.spawnDroppedToken(p.carriedWord, p.carriedTheme, p.carriedFit, p.carriedColor, p.x, p.y, p.z);
     }
     this.state.players.delete(client.sessionId);
+    this.pendingSpawnMode.delete(client.sessionId);
+    this.carriedOrigin.delete(client.sessionId);
 
     const active = this.getActivePlayers();
     if (this.state.hostId === client.sessionId) {
@@ -597,7 +667,9 @@ export class LexiconRoom extends Room {
     }
     if (active.length === 0) {
       this.state.phase = 'lobby';
-      this.state.roundTimeRemaining = 300;
+      this.state.roundTimeRemaining = 180;
+      this.allLockedTriggered = false;
+      this.roundIntermissionUntil = 0;
     } else if (this.state.phase === 'playing') {
       this.checkRoundComplete();
     }
@@ -606,13 +678,16 @@ export class LexiconRoom extends Room {
   private getActivePlayers(): PlayerState[] {
     const list: PlayerState[] = [];
     this.state.players.forEach((p: PlayerState) => {
-      if (p.name !== 'PROJECTOR') list.push(p);
+      list.push(p);
     });
     return list;
   }
 
-  private resetPlayersForNewRound() {
+  private resetPlayersForNewRound(withCountdown = false) {
     this.state.c4s.clear();
+    this.carriedOrigin.clear();
+    const now = Date.now();
+    this.roundIntermissionUntil = withCountdown ? now + 5000 : 0;
     let slot = 0;
     this.state.players.forEach((p: PlayerState) => {
       p.spectating = false;
@@ -625,24 +700,50 @@ export class LexiconRoom extends Room {
       p.carriedFit = 0;
       p.carriedColor = '';
       p.maxHp = 6;
-      p.hp = 6;
       p.weaponId = 'pulse';
       p.specialWeaponId = '';
       p.weaponExpiresAt = 0;
       p.grappleActive = false;
-      const ang = ((slot % 6) / 6) * Math.PI * 2;
-      p.x = Math.cos(ang) * 14;
-      p.y = -9.5;
-      p.z = Math.sin(ang) * 14;
-      slot++;
+      const sp = this.getAtriumSpawn(slot++);
+      p.x = sp.x;
+      p.y = sp.y;
+      p.z = sp.z;
+      p.yaw = sp.yaw;
+      if (withCountdown) {
+        p.hp = 0;
+        p.respawnUntil = this.roundIntermissionUntil;
+        this.pendingSpawnMode.set(p.id, 'atrium');
+        const targetClient = this.clients.find((c) => c.sessionId === p.id);
+        if (targetClient) {
+          targetClient.send('player_respawn', {
+            reason: 'ROUND COMPLETE — NEXT PHRASE',
+            respawnSeconds: 5,
+            spawnTarget: 'MAIN LOBBY (CENTRAL ATRIUM)',
+            isRoundEnd: true,
+          });
+        }
+      } else {
+        p.hp = 6;
+        p.respawnUntil = 0;
+        this.pendingSpawnMode.delete(p.id);
+      }
     });
   }
 
   private checkRoundComplete() {
     const active = this.getActivePlayers();
     if (active.length === 0) return;
-    if (!active.every((p) => p.spectating)) return;
-    this.finishRound(false);
+    if (this.state.tokens.size === 0 && active.every((p) => !p.carriedWord)) {
+      this.finishRound(false);
+      return;
+    }
+    if (!this.allLockedTriggered && active.every((p) => Boolean(p.extractedWord))) {
+      this.allLockedTriggered = true;
+      if (this.state.roundTimeRemaining > 35) {
+        this.state.roundTimeRemaining = 35;
+        this.broadcast('final_countdown', { seconds: 35 });
+      }
+    }
   }
 
   private finishRound(timedOut: boolean) {
@@ -680,10 +781,11 @@ export class LexiconRoom extends Room {
       })),
     });
 
-    this.resetPlayersForNewRound();
-    this.state.roundTimeRemaining = 300;
+    this.allLockedTriggered = false;
+    this.state.roundTimeRemaining = 180;
     this.state.roundIndex = this.drawNextRoundIndex();
     this.spawnRoundTokens();
+    this.resetPlayersForNewRound(true);
   }
 
   private rebuildWorld(seed: number) {
@@ -720,7 +822,8 @@ export class LexiconRoom extends Room {
     }
 
     // Clear any carried/extracted tokens on seed change so players start fresh in new map
-    this.resetPlayersForNewRound();
+    this.allLockedTriggered = false;
+    this.resetPlayersForNewRound(false);
 
     this.spawnRoundTokens();
   }
@@ -787,7 +890,38 @@ export class LexiconRoom extends Room {
     const dt = dtMs / 1000;
     const now = Date.now();
 
-    if (this.state.phase === 'playing') {
+    let atriumSlot = 0;
+    this.state.players.forEach((p: PlayerState) => {
+      if (p.respawnUntil > 0 && now >= p.respawnUntil) {
+        const mode = this.pendingSpawnMode.get(p.id) || 'asteroid';
+        this.pendingSpawnMode.delete(p.id);
+        const sp = mode === 'atrium' ? this.getAtriumSpawn(atriumSlot++) : this.pickRandomOuterAsteroidSpawn();
+        p.spectating = false;
+        p.beamActive = false;
+        p.beamFocus = 0;
+        p.maxHp = 6;
+        p.hp = 6;
+        p.respawnUntil = 0;
+        p.invulnUntil = now + 2000;
+        p.x = sp.x;
+        p.y = sp.y;
+        p.z = sp.z;
+        p.yaw = sp.yaw;
+        p.grappleActive = false;
+        const targetClient = this.clients.find((c) => c.sessionId === p.id);
+        if (targetClient) {
+          targetClient.send('player_spawned', {
+            x: sp.x,
+            y: sp.y,
+            z: sp.z,
+            yaw: sp.yaw,
+            label: sp.label,
+          });
+        }
+      }
+    });
+
+    if (this.state.phase === 'playing' && now >= this.roundIntermissionUntil) {
       this.state.roundTimeRemaining = Math.max(0, this.state.roundTimeRemaining - dt);
       if (this.state.roundTimeRemaining <= 0) {
         this.finishRound(true);

@@ -146,27 +146,30 @@ let localCaptures = 0;
 let localPhrase = EDUCATION_POOL[0].phrase;
 let localRoundIndex = 0;
 let roomPhase: 'lobby' | 'playing' = 'lobby';
-let roundTimeRemaining = 300;
+let roundTimeRemaining = 180;
 let isSpectating = false;
 let spectateExtractedCount = 0;
 let spectateTotalPlayers = 1;
-let spectateTargetIdx = 0;
-let spectateTargetName = '';
-let spectateYawOffset = 0;
-let spectatePitchOffset = 0.24;
-const spectateSmoothPivot = new THREE.Vector3();
-let spectateSmoothDist = 5.6;
-let spectateInit = false;
+let localRespawnUntil = 0;
+let localRespawnReason = '';
+let localRespawnTarget = '';
+let localRespawnIsRoundEnd = false;
+let localExtractedWord = '';
+let localExtractedFit = 0;
+let zoomAmount = 0;
 
-// Giant Sentinel Spectator Last-Prism Death Ray state
+function isLocalRespawning(): boolean {
+  return gameMode === 'ctf' && localRespawnUntil > Date.now();
+}
+
+// Giant Sentinel Powerup Last-Prism Death Ray state (10s savable fuel)
 let beamFuel = 10.0;
 const BEAM_MAX_FUEL = 10.0;
-let beamCooldown = 0.0;
-const BEAM_MAX_COOLDOWN = 20.0;
 let beamFiring = false;
 let beamFocus = 0.0;
 let beamHitTimer = 0.0;
 let beamSyncTimer = 0.0;
+let sentinelGraceUntil = 0;
 
 // First-person Last Prism visuals (5 converging rainbow beams + central Death Ray)
 const prismGroup = new THREE.Group();
@@ -202,6 +205,16 @@ const prismOuterMesh = new THREE.Mesh(prismCoreGeo, prismOuterMat);
 prismOuterMesh.frustumCulled = false;
 prismGroup.add(prismOuterMesh);
 prismGroup.visible = false;
+
+function stopSentinelBeam() {
+  const wasFiring = beamFiring;
+  beamFiring = false;
+  beamFocus = 0;
+  prismGroup.visible = false;
+  if (wasFiring) {
+    room?.send('beam_state', { active: false, focus: 0, ex: 0, ey: 0, ez: 0 });
+  }
+}
 
 // 3D Skin Preview state
 let previewRenderer: THREE.WebGLRenderer | null = null;
@@ -336,6 +349,34 @@ function setViewWeapon(weaponId: WeaponId) {
     const extraForward = Math.max(0, size.z - 0.42) * 0.55;
     mesh.position.set(0, 0, -extraForward);
     mesh.rotation.set(0, 0, 0);
+
+    if (WEAPONS[weaponId].hasScope) {
+      const wDef = WEAPONS[weaponId];
+      const scopeGrp = new THREE.Group();
+      scopeGrp.position.set(0, box.max.y + 0.025, -0.03);
+      const tubeMat = new THREE.MeshStandardMaterial({
+        color: 0x0f172a,
+        metalness: 0.85,
+        roughness: 0.25,
+      });
+      const accentMat = new THREE.MeshBasicMaterial({ color: wDef.color });
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.34, 14), tubeMat);
+      tube.rotation.x = Math.PI / 2;
+      const bellFront = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.038, 0.08, 14), tubeMat);
+      bellFront.rotation.x = Math.PI / 2;
+      bellFront.position.z = -0.19;
+      const ringFront = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.006, 8, 20), accentMat);
+      ringFront.position.z = -0.23;
+      const lensRear = new THREE.Mesh(new THREE.CircleGeometry(0.03, 14), accentMat);
+      lensRear.position.z = 0.171;
+      const mountF = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.055, 0.03), tubeMat);
+      mountF.position.set(0, -0.04, -0.09);
+      const mountB = mountF.clone();
+      mountB.position.set(0, -0.04, 0.08);
+      scopeGrp.add(tube, bellFront, ringFront, lensRear, mountF, mountB);
+      mesh.add(scopeGrp);
+    }
+
     viewmodelMesh = mesh;
     gunGroup.add(mesh);
   }
@@ -443,7 +484,7 @@ function getForwardVector(): THREE.Vector3 {
 }
 
 function tryStartGrapple() {
-  if (isSpectating) return;
+  if (isSpectating || isLocalRespawning()) return;
   const fwd = getForwardVector();
   const raycaster = new THREE.Raycaster(player.pos, fwd, 1.5, 120);
   raycaster.camera = camera;
@@ -493,7 +534,7 @@ function stopGrapple() {
 }
 
 function fireWeapon() {
-  if (isSpectating || player.reloading || player.fireCooldown > 0) return;
+  if (isSpectating || isLocalRespawning() || player.reloading || player.fireCooldown > 0) return;
   const w = WEAPONS[player.weaponId];
   if (player.ammo <= 0) {
     startReload();
@@ -528,6 +569,7 @@ function fireWeapon() {
       if (dv.group.visible) castTargets.push(dv.headHitbox, dv.bodyHitbox);
     });
     remotePlayers.forEach((rp) => {
+      if (!rp.group.visible) return;
       if (rp.sentinelHitbox.visible) castTargets.push(rp.sentinelHitbox);
       else castTargets.push(rp.headHitbox, rp.bodyHitbox);
     });
@@ -616,7 +658,7 @@ function fireWeapon() {
 }
 
 function startReload() {
-  if (player.reloading) return;
+  if (player.reloading || isSpectating || isLocalRespawning()) return;
   const w = WEAPONS[player.weaponId];
   if (player.ammo >= w.magSize) return;
   player.reloading = true;
@@ -753,13 +795,29 @@ function stepPhysics(dt: number) {
     }
   }
 
-  // Void Fall Recovery (returns carried token to original spawn & resets alternate loadout)
+  // Void Fall Recovery (returns carried token to spawn + 5s respawn cooldown on random asteroid)
   if (player.pos.y < -82 || player.pos.length() > 310) {
     if (gameMode === 'gauntlet') {
       player.pos.set(0, 2.5, 4);
-    } else {
-      player.pos.set(0, -9.5, 14);
+      player.vel.set(0, 0, 0);
+      stopGrapple();
+      player.damagePulse = 1.0;
+      AudioFX.damage();
+      showBanner('VOID DRIFT — RETURNED TO START', '#ff2a85', 2.6);
+    } else if (!isLocalRespawning()) {
+      localRespawnUntil = Date.now() + 5000;
+      localRespawnReason = 'VOID DRIFT — TOKEN RETURNED TO SPAWN';
+      localRespawnTarget = 'RANDOM ASTEROID';
+      localRespawnIsRoundEnd = false;
+      isSpectating = false;
+      stopSentinelBeam();
+      zoomAmount = 0;
+      gunGroup.visible = false;
       room?.send('void_death');
+      player.vel.set(0, 0, 0);
+      stopGrapple();
+      player.damagePulse = 1.0;
+      AudioFX.damage();
       player.carriedWord = '';
       player.carriedTheme = '';
       player.carriedFit = 0;
@@ -770,17 +828,6 @@ function stepPhysics(dt: number) {
       player.ammoByWeapon.pulse = WEAPONS.pulse.magSize;
       setViewWeapon('pulse');
     }
-    player.vel.set(0, 0, 0);
-    stopGrapple();
-    player.damagePulse = 1.0;
-    AudioFX.damage();
-    showBanner(
-      gameMode === 'gauntlet'
-        ? 'VOID DRIFT — RETURNED TO START'
-        : 'VOID DRIFT — TOKEN RETURNED TO SPAWN',
-      '#ff2a85',
-      2.6
-    );
   }
 }
 
@@ -843,22 +890,36 @@ async function connectLAN() {
       playerName: string;
       word: string;
       fit: number;
+      bestLockedWord?: string;
+      bestLockedFit?: number;
       bestWord: string;
       points: number;
       isOptimal: boolean;
+      upgraded?: boolean;
+      keptPrevious?: boolean;
       extractedCount: number;
       totalPlayers: number;
     }) => {
-      AudioFX.capture(d.isOptimal);
+      AudioFX.capture(d.isOptimal || Boolean(d.upgraded));
       spectateExtractedCount = d.extractedCount;
       spectateTotalPlayers = d.totalPlayers;
-      showBanner(
-        `${d.playerName.toUpperCase()} LOCKED "${d.word.toUpperCase()}" (${d.extractedCount}/${d.totalPlayers} EXTRACTED) +${d.points}`,
-        d.isOptimal ? '#00e676' : '#ffab00',
-        3.5
-      );
+      let msg: string;
+      let color = d.isOptimal ? '#00e676' : '#ffab00';
+      if (d.upgraded) {
+        msg = `${d.playerName.toUpperCase()} UPGRADED TO "${d.word.toUpperCase()}" (${Math.round(d.fit * 100)}%) +${d.points}`;
+      } else if (d.keptPrevious && d.bestLockedWord) {
+        msg = `${d.playerName.toUpperCase()} DEPOSITED "${d.word.toUpperCase()}" (KEPT "${d.bestLockedWord.toUpperCase()}" ${Math.round((d.bestLockedFit ?? d.fit) * 100)}%) +${d.points}`;
+        color = '#00e5ff';
+      } else {
+        msg = `${d.playerName.toUpperCase()} LOCKED "${d.word.toUpperCase()}" (${d.extractedCount}/${d.totalPlayers}) +${d.points}`;
+      }
+      showBanner(msg, color, 3.5);
     }
   );
+
+  room.onMessage('final_countdown', (d: { seconds?: number }) => {
+    showBanner(`ALL DRIFTERS LOCKED IN — ${d.seconds ?? 35}s TO UPGRADE YOUR WORD!`, '#ffab00', 4.0);
+  });
 
   room.onMessage(
     'round_complete',
@@ -943,31 +1004,49 @@ async function connectLAN() {
     }
   );
 
-  room.onMessage('player_respawn', (d: { reason: string; sentinel?: boolean }) => {
-    if (d.sentinel) {
-      player.pos.set(0, 56, 0);
+  room.onMessage(
+    'player_respawn',
+    (d: { reason: string; respawnSeconds?: number; spawnTarget?: string; isRoundEnd?: boolean }) => {
+      localRespawnUntil = Date.now() + (d.respawnSeconds || 5) * 1000;
+      localRespawnReason = d.reason || 'ELIMINATED';
+      localRespawnTarget = d.spawnTarget || 'RANDOM ASTEROID';
+      localRespawnIsRoundEnd = Boolean(d.isRoundEnd);
+      isSpectating = false;
+      sentinelGraceUntil = 0;
+      stopSentinelBeam();
+      stopGrapple();
+      zoomAmount = 0;
+      gunGroup.visible = false;
+      mouseDownLeft = false;
       player.vel.set(0, 0, 0);
-      player.hp = 2;
-      player.maxHp = 2;
-      beamFiring = false;
-      beamFocus = 0;
-      prismGroup.visible = false;
-      showBanner(d.reason || 'SENTINEL RESPAWNED ABOVE CENTER DOME', '#ffab00', 2.8);
-      return;
+      player.carriedWord = '';
+      player.carriedTheme = '';
+      player.carriedFit = 0;
+      player.carriedColor = '';
+      if (d.isRoundEnd) {
+        localExtractedWord = '';
+        localExtractedFit = 0;
+      }
+      player.weaponId = 'pulse';
+      player.specialWeaponId = '';
+      player.reloading = false;
+      player.ammo = WEAPONS.pulse.magSize;
+      player.ammoByWeapon.pulse = WEAPONS.pulse.magSize;
+      setViewWeapon('pulse');
     }
-    player.pos.set(0, -9.5, 14);
+  );
+
+  room.onMessage('player_spawned', (d: { x: number; y: number; z: number; yaw: number; label?: string }) => {
+    localRespawnUntil = 0;
+    localRespawnReason = '';
+    localRespawnTarget = '';
+    localRespawnIsRoundEnd = false;
+    player.pos.set(d.x, d.y, d.z);
     player.vel.set(0, 0, 0);
-    stopGrapple();
-    player.carriedWord = '';
-    player.carriedTheme = '';
-    player.carriedFit = 0;
-    player.carriedColor = '';
-    player.weaponId = 'pulse';
-    player.specialWeaponId = '';
-    player.ammo = WEAPONS.pulse.magSize;
-    player.ammoByWeapon.pulse = WEAPONS.pulse.magSize;
-    setViewWeapon('pulse');
-    showBanner(d.reason || 'RESPAWNED IN ATRIUM', '#ff2a85', 2.8);
+    player.yaw = d.yaw || 0;
+    player.pitch = 0;
+    gunGroup.visible = !isSpectating;
+    showBanner(`SPAWNED AT ${(d.label || 'SECTOR').toUpperCase()}`, '#00e5ff', 2.4);
   });
 
   room.onMessage('pickup_granted', (d: { kind: string; subType: string }) => {
@@ -982,6 +1061,9 @@ async function connectLAN() {
       player.reloading = false;
       setViewWeapon(wId);
       showBanner(`EQUIPPED ${WEAPONS[wId].name} [SCROLL / ARROWS TO SWAP]`, WEAPONS[wId].hex, 2.8);
+    } else if (d.subType === 'sentinel') {
+      sentinelGraceUntil = 0;
+      showBanner('SENTINEL CORE ACTIVE // 10s PRISM (RELEASE LMB TO SAVE FUEL)', '#ffab00', 3.5);
     } else if (d.subType === 'overdrive') {
       showBanner('OVERDRIVE ACTIVE // 2X FIRE RATE (15s)', '#ff2a85', 2.5);
     } else {
@@ -994,7 +1076,7 @@ async function connectLAN() {
 
     const prevPhase = roomPhase;
     roomPhase = state.phase === 'playing' ? 'playing' : 'lobby';
-    roundTimeRemaining = state.roundTimeRemaining ?? 300;
+    roundTimeRemaining = state.roundTimeRemaining ?? 180;
 
     if (prevPhase === 'lobby' && roomPhase === 'playing') {
       document.getElementById('lobby-panel')!.style.display = 'none';
@@ -1023,27 +1105,49 @@ async function connectLAN() {
         selectedAvatar = me.avatarIndex;
         setPreviewSkin(selectedAvatar);
       }
+      localExtractedWord = me.extractedWord || '';
+      localExtractedFit = me.extractedFit || 0;
+
+      const nowMs = Date.now();
+      if (me.respawnUntil > nowMs) {
+        localRespawnUntil = me.respawnUntil;
+        if (!localRespawnReason) {
+          localRespawnReason = 'RESPAWNING';
+          localRespawnTarget = 'SECTOR DEPLOY';
+        }
+      } else if (localRespawnUntil > 0 && me.respawnUntil === 0 && me.hp > 0) {
+        localRespawnUntil = 0;
+        localRespawnReason = '';
+        localRespawnTarget = '';
+        localRespawnIsRoundEnd = false;
+        player.pos.set(me.x, me.y, me.z);
+        player.vel.set(0, 0, 0);
+        gunGroup.visible = !me.spectating;
+      }
+
       const wasSpectating = isSpectating;
-      isSpectating = me.spectating;
+      if (nowMs > sentinelGraceUntil) {
+        isSpectating = me.spectating && me.hp > 0 && me.respawnUntil <= nowMs;
+      }
       if (!wasSpectating && isSpectating) {
         stopGrapple();
         gunGroup.visible = false;
-        player.pos.set(0, 56, 0);
-        player.vel.set(0, 0, 0);
+        if (player.pos.length() < 46.5) {
+          if (player.pos.length() < 0.001) player.pos.set(0, 47.5, 0);
+          else player.pos.setLength(46.5);
+        }
         beamFiring = false;
         beamFocus = 0;
         beamFuel = BEAM_MAX_FUEL;
-        beamCooldown = 0;
         prismGroup.visible = false;
-        showBanner('SENTINEL MODE — [WASD/SPACE/C] FLY · [LMB HOLD] PRISM DEATH RAY', '#ffab00', 4.5);
+        showBanner('SENTINEL CORE ACTIVE — [WASD/SPACE/C] FLY · [LMB] PRISM (RELEASE TO SAVE FUEL)', '#ffab00', 4.5);
       } else if (wasSpectating && !isSpectating) {
-        gunGroup.visible = true;
-        beamFiring = false;
-        beamFocus = 0;
-        prismGroup.visible = false;
-        player.pos.set(me.x, me.y, me.z);
-        player.vel.set(0, 0, 0);
+        stopSentinelBeam();
+        gunGroup.visible = !isLocalRespawning();
         player.reloading = false;
+        if (!isLocalRespawning()) {
+          showBanner('SENTINEL FUEL DEPLETED — BACK TO DRIFTER FORM', '#00e5ff', 2.8);
+        }
       }
 
       localScore = me.score;
@@ -1122,20 +1226,31 @@ async function connectLAN() {
 
     // Sync remote players & Scoreboard
     const activeIds = new Set<string>();
-    const sbRows: Array<{ name: string; colorHex: string; carriedWord: string; spectating: boolean; extractedWord: string; captures: number; tags: number; score: number }> = [];
+    const sbRows: Array<{
+      name: string;
+      colorHex: string;
+      carriedWord: string;
+      spectating: boolean;
+      extractedWord: string;
+      extractedFit: number;
+      captures: number;
+      tags: number;
+      score: number;
+    }> = [];
     let extCount = 0;
     let totCount = 0;
 
     state.players.forEach((p, id) => {
-      if (p.name === 'PROJECTOR') return;
       totCount++;
-      if (p.spectating) extCount++;
+      if (p.extractedWord) extCount++;
+      const alive = p.hp > 0 && p.respawnUntil <= now;
       sbRows.push({
         name: p.name,
         colorHex: p.colorHex,
         carriedWord: p.carriedWord,
         spectating: p.spectating,
         extractedWord: p.extractedWord,
+        extractedFit: p.extractedFit,
         captures: p.captures,
         tags: p.tags,
         score: p.score,
@@ -1147,14 +1262,14 @@ async function connectLAN() {
         av = createRemotePlayerAvatar(id, p.name, p.avatarIndex, p.colorHex, scene);
         remotePlayers.set(id, av);
       }
-      av.group.visible = true;
-      av.grappleLine.visible = !p.spectating && p.grappleActive;
+      av.group.visible = alive;
+      av.grappleLine.visible = alive && !p.spectating && p.grappleActive;
       av.updateFromState(0.033, {
         x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed,
         weaponId: p.weaponId, carriedWord: p.carriedWord, carriedColor: p.carriedColor,
-        grappleActive: !p.spectating && p.grappleActive, gx: p.gx, gy: p.gy, gz: p.gz,
-        name: p.name, colorHex: p.colorHex, spectating: p.spectating,
-        beamActive: p.beamActive, beamFocus: p.beamFocus,
+        grappleActive: alive && !p.spectating && p.grappleActive, gx: p.gx, gy: p.gy, gz: p.gz,
+        name: p.name, colorHex: p.colorHex, spectating: alive && p.spectating,
+        beamActive: alive && p.beamActive, beamFocus: p.beamFocus,
         beamEx: p.beamEx, beamEy: p.beamEy, beamEz: p.beamEz,
       });
     });
@@ -1173,7 +1288,6 @@ async function connectLAN() {
     const lobbyRows: string[] = [];
     let hostName = 'HOST';
     state.players.forEach((p, id) => {
-      if (p.name === 'PROJECTOR') return;
       if (id === state.hostId) hostName = p.name;
       if (id !== room!.sessionId) takenByOther.set(p.avatarIndex, p.name);
       const skinLabel = AVATAR_STYLES[p.avatarIndex]?.label.split(' ')[0] || 'DRIFTER';
@@ -1198,6 +1312,9 @@ async function connectLAN() {
     const lobbyPanel = document.getElementById('lobby-panel')!;
     const startBtn = document.getElementById('btn-start-match')!;
     document.getElementById('btn-gauntlet')!.style.display = 'none';
+    document.getElementById('btn-new-seed')!.style.display = isHost ? 'inline-block' : 'none';
+    document.getElementById('btn-next-round')!.style.display = isHost ? 'inline-block' : 'none';
+    document.getElementById('btn-reset-scores')!.style.display = isHost ? 'inline-block' : 'none';
     if (roomPhase === 'lobby') {
       lobbyPanel.style.display = 'block';
       document.getElementById('lobby-roster')!.innerHTML = lobbyRows.join('');
@@ -1205,27 +1322,227 @@ async function connectLAN() {
         ? 'YOU ARE VIP HOST — START MATCH WHEN EVERYONE IS IN'
         : `WAITING FOR VIP HOST (${hostName.toUpperCase()}) TO START...`;
       startBtn.style.display = isHost ? 'inline-block' : 'none';
-      document.getElementById('btn-new-seed')!.style.display = isHost ? 'inline-block' : 'none';
-      document.getElementById('btn-next-round')!.style.display = isHost ? 'inline-block' : 'none';
     } else {
       lobbyPanel.style.display = 'none';
       startBtn.style.display = 'none';
+      document.getElementById('btn-resume')!.style.display = 'inline-block';
     }
 
     sbRows.sort((a, b) => b.score - a.score);
     document.getElementById('sb-body')!.innerHTML = sbRows
-      .map(
-        (r) =>
-          `<tr><td style="color:${r.colorHex};font-weight:700;">${r.name}</td><td>${
-            r.spectating
-              ? `LOCKED (${r.extractedWord.toUpperCase()})`
-              : r.carriedWord
-                ? r.carriedWord.toUpperCase()
-                : '—'
-          }</td><td>${r.captures}</td><td>${r.tags}</td><td>${r.score}</td></tr>`
-      )
+      .map((r) => {
+        const carryPart = r.carriedWord ? `CARRY: ${escapeHtml(r.carriedWord.toUpperCase())}` : '';
+        const lockPart = r.extractedWord
+          ? `BEST: ${escapeHtml(r.extractedWord.toUpperCase())} (${Math.round(r.extractedFit * 100)}%)`
+          : '';
+        const statusCell =
+          carryPart && lockPart
+            ? `${carryPart} · ${lockPart}`
+            : carryPart || lockPart || (r.spectating ? 'SENTINEL' : '—');
+        return `<tr><td style="color:${r.colorHex};font-weight:700;">${escapeHtml(r.name)}</td><td>${statusCell}</td><td>${r.captures}</td><td>${r.tags}</td><td>${r.score}</td></tr>`;
+      })
       .join('');
   });
+}
+
+// ---------------------------------------------------------------------------
+// HUD Person Tracker (hidden while Sentinel)
+// ---------------------------------------------------------------------------
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      default: return '&#39;';
+    }
+  });
+}
+
+function updatePersonTracker() {
+  const trackerEl = document.getElementById('person-tracker');
+  if (!trackerEl) return;
+
+  if (gameMode !== 'ctf' || isSpectating || isLocalRespawning() || !room || roomPhase !== 'playing') {
+    trackerEl.style.display = 'none';
+    return;
+  }
+
+  trackerEl.style.display = 'flex';
+
+  const sinY = Math.sin(player.yaw);
+  const cosY = Math.cos(player.yaw);
+  const nowTracker = Date.now();
+  const targets: Array<{
+    name: string;
+    colorHex: string;
+    spectating: boolean;
+    carrying: boolean;
+    dist: number;
+    horizDist: number;
+    dy: number;
+    localFwd: number;
+    localRight: number;
+  }> = [];
+
+  room.state.players.forEach((p, id) => {
+    if (id === room!.sessionId || p.hp <= 0 || p.respawnUntil > nowTracker) return;
+    const rp = remotePlayers.get(id);
+    const tx = rp ? rp.group.position.x : p.x;
+    const ty = rp ? rp.group.position.y : p.y;
+    const tz = rp ? rp.group.position.z : p.z;
+    const dx = tx - player.pos.x;
+    const dy = ty - player.pos.y;
+    const dz = tz - player.pos.z;
+    const localFwd = dx * (-sinY) + dz * (-cosY);
+    const localRight = dx * cosY + dz * (-sinY);
+    targets.push({
+      name: p.name || 'DRIFTER',
+      colorHex: p.colorHex || '#00e5ff',
+      spectating: Boolean(p.spectating),
+      carrying: Boolean(p.carriedWord),
+      dist: Math.hypot(dx, dy, dz),
+      horizDist: Math.hypot(localRight, localFwd),
+      dy,
+      localFwd,
+      localRight,
+    });
+  });
+
+  targets.sort((a, b) => a.dist - b.dist);
+
+  const canvasRadar = document.getElementById('tracker-radar') as HTMLCanvasElement | null;
+  const ctx = canvasRadar?.getContext('2d');
+  if (canvasRadar && ctx) {
+    const w = canvasRadar.width;
+    const h = canvasRadar.height;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const maxRange = 180;
+    const maxPx = 58;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle range rings (60m, 120m, 180m)
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.16)';
+    ctx.lineWidth = 1;
+    for (const rMeters of [60, 120, 180]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, (rMeters / maxRange) * maxPx, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Subtle crosshairs
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - maxPx);
+    ctx.lineTo(cx, cy + maxPx);
+    ctx.moveTo(cx - maxPx, cy);
+    ctx.lineTo(cx + maxPx, cy);
+    ctx.stroke();
+
+    // Forward FOV wedge pointing up
+    ctx.fillStyle = 'rgba(0, 229, 255, 0.1)';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, maxPx, -Math.PI * 0.5 - 0.72, -Math.PI * 0.5 + 0.72);
+    ctx.closePath();
+    ctx.fill();
+
+    // Center cyan player chevron
+    ctx.fillStyle = '#00e5ff';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 6);
+    ctx.lineTo(cx + 4.5, cy + 4);
+    ctx.lineTo(cx, cy + 1.5);
+    ctx.lineTo(cx - 4.5, cy + 4);
+    ctx.closePath();
+    ctx.fill();
+
+    for (const t of targets) {
+      const rPx = Math.min(maxPx, (t.horizDist / maxRange) * maxPx);
+      let bx = cx;
+      let by = cy;
+      if (t.horizDist > 0.001) {
+        bx = cx + (t.localRight / t.horizDist) * rPx;
+        by = cy - (t.localFwd / t.horizDist) * rPx;
+      }
+
+      if (t.spectating) {
+        ctx.fillStyle = '#ffab00';
+        ctx.strokeStyle = '#050811';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(bx, by - 5.5);
+        ctx.lineTo(bx + 5.5, by);
+        ctx.lineTo(bx, by + 5.5);
+        ctx.lineTo(bx - 5.5, by);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        if (t.carrying) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(bx, by, 6, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = t.colorHex;
+        ctx.beginPath();
+        ctx.arc(bx, by, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (Math.abs(t.dy) > 10) {
+        ctx.fillStyle = t.dy > 0 ? '#00e676' : '#ff2a85';
+        ctx.beginPath();
+        if (t.dy > 0) {
+          ctx.moveTo(bx, by - 10);
+          ctx.lineTo(bx - 3, by - 6.5);
+          ctx.lineTo(bx + 3, by - 6.5);
+        } else {
+          ctx.moveTo(bx, by + 10);
+          ctx.lineTo(bx - 3, by + 6.5);
+          ctx.lineTo(bx + 3, by + 6.5);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+
+  const listEl = document.getElementById('tracker-list');
+  if (listEl) {
+    if (targets.length === 0) {
+      listEl.innerHTML =
+        '<div class="tracker-row" style="justify-content:center;color:#94a3b8;">NO OTHER DRIFTERS</div>';
+    } else {
+      listEl.innerHTML = targets
+        .slice(0, 6)
+        .map((t) => {
+          const ang = Math.atan2(t.localRight, t.localFwd);
+          const dir =
+            Math.abs(ang) < Math.PI * 0.25
+              ? '▲'
+              : Math.abs(ang) > Math.PI * 0.75
+                ? '▼'
+                : ang > 0
+                  ? '►'
+                  : '◄';
+          const elev = t.dy > 8 ? '↑' : t.dy < -8 ? '↓' : '';
+          const badge = t.spectating
+            ? '<span class="tracker-badge sent">SENT</span>'
+            : t.carrying
+              ? '<span class="tracker-badge tok">TOK</span>'
+              : '';
+          const safeName = escapeHtml(t.name.slice(0, 9));
+          return `<div class="tracker-row"><span class="tracker-left"><span style="color:#94a3b8;">${dir}${elev}</span><span style="color:${t.colorHex};font-weight:700;">${safeName}</span>${badge}</span><span class="tracker-dist">${Math.round(t.dist)}m</span></div>`;
+        })
+        .join('');
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1252,12 +1569,14 @@ function updateHUD() {
   zoneEl.textContent =
     gameMode === 'gauntlet'
       ? 'GAUNTLET COURSE'
-      : isSpectating
-        ? `SPECTATOR · ${spectateExtractedCount}/${spectateTotalPlayers} EXTRACTED`
-        : inSafeDome
-          ? `${zoneName} · SAFE DOME`
-          : zoneName;
-  zoneEl.style.color = gameMode === 'gauntlet' ? '#ffab00' : isSpectating ? '#00e5ff' : zoneColor;
+      : isLocalRespawning()
+        ? 'RESPAWNING'
+        : isSpectating
+          ? `SENTINEL · ${Math.max(0, beamFuel).toFixed(1)}s PRISM`
+          : inSafeDome
+            ? `${zoneName} · SAFE DOME`
+            : zoneName;
+  zoneEl.style.color = gameMode === 'gauntlet' || isSpectating ? '#ffab00' : isLocalRespawning() ? '#ff2a85' : zoneColor;
 
   const mins = Math.floor(roundTimeRemaining / 60);
   const secs = Math.floor(roundTimeRemaining % 60);
@@ -1266,6 +1585,21 @@ function updateHUD() {
     gameMode === 'ctf'
       ? `TIME ${timeStr} · SCORE ${localScore} · CAP ${localCaptures} · SEED ${currentSeed}`
       : `SCORE ${localScore} · SEED ${currentSeed}`;
+
+  // Respawn countdown overlay
+  const respawnEl = document.getElementById('respawn-overlay');
+  if (respawnEl) {
+    if (isLocalRespawning()) {
+      respawnEl.style.display = 'block';
+      respawnEl.classList.toggle('round-end', localRespawnIsRoundEnd);
+      document.getElementById('respawn-reason')!.textContent = localRespawnReason || 'ELIMINATED';
+      const rem = Math.max(0, (localRespawnUntil - Date.now()) / 1000);
+      document.getElementById('respawn-timer')!.textContent = `RESPAWNING IN ${rem.toFixed(1)}s`;
+      document.getElementById('respawn-target')!.textContent = `SPAWNING IN ${localRespawnTarget || 'RANDOM ASTEROID'}`;
+    } else {
+      respawnEl.style.display = 'none';
+    }
+  }
 
   // Compass pips
   const compass = document.getElementById('compass')!;
@@ -1310,17 +1644,12 @@ function updateHUD() {
   }
   document.getElementById('buff-row')!.innerHTML = buffs.join('');
 
-  // Token HUD + Extraction Return Beacon
+  // Token HUD + Extraction Return Beacon (active even while Sentinel)
   const tokHud = document.getElementById('token-hud')!;
   const tokWord = tokHud.querySelector('.word') as HTMLElement;
   const tokSub = document.getElementById('token-sub')!;
   const retArrow = document.getElementById('return-arrow')!;
-  if (isSpectating) {
-    retArrow.style.display = 'none';
-    tokWord.textContent = `GIANT SENTINEL (${spectateExtractedCount}/${spectateTotalPlayers} EXTRACTED)`;
-    tokWord.style.color = '#ffab00';
-    tokSub.textContent = '[WASD/SPACE/C] FREECAM · [LMB HOLD] PRISM DEATH RAY';
-  } else if (player.carriedWord) {
+  if (player.carriedWord) {
     const distAtrium = Math.round(Math.hypot(player.pos.x, player.pos.y + 10.5, player.pos.z));
     const angToAtrium = Math.atan2(player.pos.x, player.pos.z);
     let rel = angToAtrium - player.yaw;
@@ -1331,7 +1660,14 @@ function updateHUD() {
     retArrow.style.display = 'block';
     tokWord.textContent = `CARRYING: "${player.carriedWord.toUpperCase()}"`;
     tokWord.style.color = player.carriedColor || '#ffab00';
-    tokSub.textContent = 'FLY INTO CENTRAL ATRIUM RING TO LOCK · [Q/G] DROP';
+    tokSub.textContent = localExtractedWord
+      ? `BEST LOCKED: "${localExtractedWord.toUpperCase()}" (${Math.round(localExtractedFit * 100)}%) · ATRIUM TO UPGRADE`
+      : 'FLY INTO CENTRAL ATRIUM RING TO LOCK · [Q/G] DROP';
+  } else if (localExtractedWord) {
+    retArrow.style.display = 'none';
+    tokWord.textContent = `BEST LOCKED: "${localExtractedWord.toUpperCase()}" (${Math.round(localExtractedFit * 100)}%)`;
+    tokWord.style.color = '#00e676';
+    tokSub.textContent = `HUNT MORE CRYSTALS TO UPGRADE FIT · ${localPhrase}`;
   } else {
     retArrow.style.display = 'none';
     tokWord.textContent = 'NO TOKEN CARRIED';
@@ -1345,12 +1681,7 @@ function updateHUD() {
     smEl.style.display = 'flex';
     const smFill = document.getElementById('sm-fuel-fill') as HTMLElement;
     const smLbl = document.getElementById('sm-label')!;
-    if (beamCooldown > 0) {
-      const pct = Math.max(0, 100 - (beamCooldown / BEAM_MAX_COOLDOWN) * 100);
-      smFill.style.width = `${pct.toFixed(1)}%`;
-      smFill.style.background = '#ffab00';
-      smLbl.textContent = `COOLDOWN ${beamCooldown.toFixed(1)}s`;
-    } else if (beamFiring && beamFocus < 0.85) {
+    if (beamFiring && beamFocus < 0.85) {
       const pct = (beamFocus / 0.85) * 100;
       smFill.style.width = `${pct.toFixed(1)}%`;
       smFill.style.background = '#00e5ff';
@@ -1364,9 +1695,8 @@ function updateHUD() {
 
     document.getElementById('weapon-name')!.textContent = 'PRISM DEATH RAY';
     (document.getElementById('weapon-name') as HTMLElement).style.color = '#ff2a85';
-    document.getElementById('weapon-ammo')!.textContent =
-      beamCooldown > 0 ? `CD ${beamCooldown.toFixed(1)}s` : `${beamFuel.toFixed(1)}s / 10s`;
-    document.getElementById('weapon-timer')!.textContent = '[LMB HOLD] FOCUS & FIRE';
+    document.getElementById('weapon-ammo')!.textContent = `${beamFuel.toFixed(1)}s / 10s`;
+    document.getElementById('weapon-timer')!.textContent = '[LMB] FIRE · [RELEASE] SAVE FUEL';
   } else {
     smEl.style.display = 'none';
     const w = WEAPONS[player.weaponId];
@@ -1375,9 +1705,11 @@ function updateHUD() {
     document.getElementById('weapon-ammo')!.textContent = player.reloading
       ? 'RELOADING...'
       : `${player.ammo} / ${w.magSize}`;
-    document.getElementById('weapon-timer')!.textContent = player.specialWeaponId
-      ? `[SCROLL / ARROWS] SWAP (${player.weaponId === 'pulse' ? WEAPONS[player.specialWeaponId].name : 'PULSE PISTOL'})`
+    const swapHint = player.specialWeaponId
+      ? `[SCROLL/ARROWS] SWAP (${player.weaponId === 'pulse' ? WEAPONS[player.specialWeaponId].name : 'PULSE'})`
       : '';
+    const zoomHint = w.hasScope ? '[HOLD Z] 2X SCOPE' : '[HOLD Z] 2X ZOOM';
+    document.getElementById('weapon-timer')!.textContent = swapHint ? `${swapHint} · ${zoomHint}` : zoomHint;
   }
 
   // Gauntlet HUD
@@ -1385,6 +1717,8 @@ function updateHUD() {
     document.getElementById('gauntlet-timer')!.textContent = `TIME ${gauntletState.timer.toFixed(2)}s`;
     document.getElementById('gauntlet-targets')!.textContent = `TARGETS ${gauntletState.targetsHit} / ${gauntletState.totalTargets}`;
   }
+
+  updatePersonTracker();
 }
 
 // ---------------------------------------------------------------------------
@@ -1471,6 +1805,10 @@ function initUI() {
     room?.send('next_round');
   };
 
+  document.getElementById('btn-reset-scores')!.onclick = () => {
+    room?.send('reset_scores');
+  };
+
   const bloomBtn = document.getElementById('btn-bloom')!;
   bloomBtn.onclick = () => {
     postFx.setBloomEnabled(!postFx.bloomEnabled);
@@ -1487,6 +1825,8 @@ function initUI() {
     pointerLocked = document.pointerLockElement === canvas;
     if (!pointerLocked) {
       mouseDownLeft = false;
+      if (beamFiring) stopSentinelBeam();
+      zoomAmount = 0;
       stopGrapple();
       document.getElementById('overlay')!.classList.remove('hidden');
     }
@@ -1494,8 +1834,9 @@ function initUI() {
 
   document.addEventListener('mousemove', (e) => {
     if (!pointerLocked) return;
-    player.yaw -= e.movementX * 0.0022;
-    player.pitch = Math.max(-Math.PI * 0.48, Math.min(Math.PI * 0.48, player.pitch - e.movementY * 0.0022));
+    const sens = 0.0022 / (1 + zoomAmount);
+    player.yaw -= e.movementX * sens;
+    player.pitch = Math.max(-Math.PI * 0.48, Math.min(Math.PI * 0.48, player.pitch - e.movementY * sens));
   });
 
   canvas.addEventListener('mousedown', (e) => {
@@ -1505,8 +1846,9 @@ function initUI() {
       }
       return;
     }
+    if (isLocalRespawning()) return;
     if (isSpectating) {
-      if (e.button === 0 && beamCooldown <= 0 && beamFuel > 0) {
+      if (e.button === 0 && beamFuel > 0) {
         beamFiring = true;
       }
       return;
@@ -1522,12 +1864,7 @@ function initUI() {
   window.addEventListener('mouseup', (e) => {
     if (e.button === 0) {
       mouseDownLeft = false;
-      if (beamFiring) {
-        beamFiring = false;
-        beamFocus = 0;
-        prismGroup.visible = false;
-        room?.send('beam_state', { active: false, focus: 0, ex: 0, ey: 0, ez: 0 });
-      }
+      if (beamFiring) stopSentinelBeam();
     }
     if (e.button === 2) stopGrapple();
   });
@@ -1535,7 +1872,7 @@ function initUI() {
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   const switchLoadout = () => {
-    if (!pointerLocked || isSpectating || !player.specialWeaponId) return;
+    if (!pointerLocked || isSpectating || isLocalRespawning() || !player.specialWeaponId) return;
     player.ammoByWeapon[player.weaponId] = player.ammo;
     const next: WeaponId = player.weaponId === 'pulse' ? player.specialWeaponId : 'pulse';
     player.weaponId = next;
@@ -1548,7 +1885,7 @@ function initUI() {
   window.addEventListener(
     'wheel',
     (e) => {
-      if (!pointerLocked || isSpectating || !player.specialWeaponId) return;
+      if (!pointerLocked || isSpectating || isLocalRespawning() || !player.specialWeaponId) return;
       if (Math.abs(e.deltaY) > 0) switchLoadout();
     },
     { passive: true }
@@ -1560,11 +1897,8 @@ function initUI() {
       e.preventDefault();
       document.getElementById('scoreboard')!.classList.add('show');
     }
-    if (!pointerLocked) return;
-    if (isSpectating) {
-      if (e.code === 'Space') spectateTargetIdx++;
-      return;
-    }
+    if (!pointerLocked || isLocalRespawning()) return;
+    if (isSpectating) return;
     if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
       e.preventDefault();
       switchLoadout();
@@ -1611,12 +1945,19 @@ function animate() {
     previewRenderer.render(previewScene, previewCamera);
   }
 
-  if (isSpectating) {
-    if (beamCooldown > 0) {
-      beamCooldown = Math.max(0, beamCooldown - dt);
-      if (beamCooldown <= 0) beamFuel = BEAM_MAX_FUEL;
-    }
+  const respawning = isLocalRespawning();
 
+  if (respawning) {
+    prismGroup.visible = false;
+    gunGroup.visible = false;
+    grappleLine.visible = false;
+    muzzleFlashMesh.visible = false;
+    muzzleFlashLight.intensity = 0;
+    zoomAmount = 0;
+    const orbAng = elapsed * 0.35;
+    camera.position.set(Math.cos(orbAng) * 95, 48, Math.sin(orbAng) * 95);
+    camera.lookAt(0, 0, 0);
+  } else if (isSpectating) {
     if (pointerLocked) {
       const fwd = getForwardVector();
       const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
@@ -1632,8 +1973,8 @@ function animate() {
       const flySpeed = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 36.0 : 22.0;
       player.vel.lerp(fly.multiplyScalar(flySpeed), Math.min(1, dt * 10));
 
-      // Last Prism Death Ray firing, recoil, focus, and hitscan damage
-      if (beamFiring && beamCooldown <= 0 && beamFuel > 0) {
+      // Last Prism Death Ray firing, recoil, focus, and hitscan damage (10s savable fuel)
+      if (beamFiring && beamFuel > 0) {
         beamFuel = Math.max(0, beamFuel - dt);
         beamFocus = Math.min(1.0, beamFocus + dt * 1.18);
         player.vel.addScaledVector(fwd, -11.5 * dt);
@@ -1642,7 +1983,9 @@ function animate() {
         const rayStart = player.pos.clone().add(new THREE.Vector3(0, -0.3, 0)).addScaledVector(fwd, 1.0);
         const rcTargets: THREE.Object3D[] = asteroids.map((a) => a.mesh);
         remotePlayers.forEach((rp) => {
-          if (!rp.sentinelHitbox.visible) rcTargets.push(rp.headHitbox, rp.bodyHitbox);
+          if (!rp.group.visible) return;
+          if (rp.sentinelHitbox.visible) rcTargets.push(rp.sentinelHitbox);
+          else rcTargets.push(rp.headHitbox, rp.bodyHitbox);
         });
         const rc = new THREE.Raycaster(player.pos, fwd, 0.5, 220);
         const hits = rc.intersectObjects(rcTargets, false);
@@ -1701,14 +2044,6 @@ function animate() {
             ez: +endPt.z.toFixed(2),
           });
         }
-
-        if (beamFuel <= 0) {
-          beamFiring = false;
-          beamFocus = 0;
-          beamCooldown = BEAM_MAX_COOLDOWN;
-          prismGroup.visible = false;
-          room?.send('beam_state', { active: false, focus: 0, ex: 0, ey: 0, ez: 0 });
-        }
       } else {
         prismGroup.visible = false;
       }
@@ -1721,7 +2056,7 @@ function animate() {
         // Keep 3x Sentinel outside the main Central Atrium asteroid, while allowing entry into small asteroids
         const centerDist = player.pos.length();
         if (centerDist < 46.5) {
-          if (centerDist < 0.001) player.pos.set(0, 56, 0);
+          if (centerDist < 0.001) player.pos.set(0, 47.5, 0);
           else player.pos.setLength(46.5);
         }
 
@@ -1734,6 +2069,15 @@ function animate() {
           const vn = player.vel.dot(nVec);
           if (vn < 0) player.vel.addScaledVector(nVec, -vn);
         }
+      }
+
+      if (beamFuel <= 0) {
+        stopSentinelBeam();
+        isSpectating = false;
+        sentinelGraceUntil = Date.now() + 800;
+        gunGroup.visible = true;
+        room?.send('sentinel_expire', { x: player.pos.x, y: player.pos.y, z: player.pos.z });
+        showBanner('SENTINEL FUEL DEPLETED — BACK TO DRIFTER FORM', '#00e5ff', 2.8);
       }
     } else {
       prismGroup.visible = false;
@@ -1749,16 +2093,60 @@ function animate() {
     camera.position.copy(player.pos);
     camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
   }
-  sharedLightUniforms.uFlashPos.value.copy(player.pos);
+  sharedLightUniforms.uFlashPos.value.copy(respawning ? camera.position : player.pos);
   sharedLightUniforms.uFlashDir.value.copy(getForwardVector());
-  sharedLightUniforms.uFlashOn.value = player.flashlightOn ? 1.0 : 0.0;
+  sharedLightUniforms.uFlashOn.value = !respawning && player.flashlightOn ? 1.0 : 0.0;
 
-  // Dynamic Speed FOV + Muzzle Flash Decay
-  const targetFov = isSpectating ? 68 : 80 + Math.min(18, (player.vel.length() / 46) * 18);
+  // Dynamic Speed FOV + Z-Key 2x Zoom + Scope Overlay
+  const wantZoom = keys.has('KeyZ') && pointerLocked && !isSpectating && !respawning && !player.reloading;
+  zoomAmount += ((wantZoom ? 1 : 0) - zoomAmount) * Math.min(1, dt * 12);
+  const zoomMult = 1 + zoomAmount;
+  const baseFov = respawning
+    ? 64
+    : isSpectating
+      ? 68
+      : 80 + Math.min(18, (player.vel.length() / 46) * 18) * (1 - zoomAmount * 0.85);
+  const targetFov = baseFov / (isSpectating || respawning ? 1 : zoomMult);
   if (Math.abs(targetFov - camera.fov) > 0.05) {
-    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 8);
+    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 10);
     camera.updateProjectionMatrix();
   }
+
+  const activeWeapon = WEAPONS[player.weaponId];
+  const scoped = Boolean(activeWeapon.hasScope) && zoomAmount > 0.35 && !isSpectating && !respawning;
+  const scopeOverlayEl = document.getElementById('scope-overlay');
+  const reticleWrapEl = document.getElementById('reticle-wrap');
+  const zoomBadgeEl = document.getElementById('zoom-badge');
+  if (scopeOverlayEl && reticleWrapEl && zoomBadgeEl) {
+    if (scoped) {
+      scopeOverlayEl.style.display = 'flex';
+      scopeOverlayEl.style.setProperty('--scope-color', activeWeapon.hex);
+      document.getElementById('scope-weapon')!.textContent = activeWeapon.name;
+      document.getElementById('scope-zoom')!.textContent = `ZOOM ${zoomMult.toFixed(1)}X`;
+      const scopeTargets: THREE.Object3D[] = asteroids.map((a) => a.mesh);
+      remotePlayers.forEach((rp) => {
+        if (!rp.group.visible) return;
+        if (rp.sentinelHitbox.visible) scopeTargets.push(rp.sentinelHitbox);
+        else scopeTargets.push(rp.headHitbox, rp.bodyHitbox);
+      });
+      const scopeRc = new THREE.Raycaster(player.pos, getForwardVector(), 0.5, 260);
+      const scopeHits = scopeRc.intersectObjects(scopeTargets, false);
+      document.getElementById('scope-range')!.textContent =
+        scopeHits.length > 0 ? `${Math.round(scopeHits[0].distance)}m` : '>260m';
+      reticleWrapEl.style.display = 'none';
+      zoomBadgeEl.style.display = 'none';
+    } else {
+      scopeOverlayEl.style.display = 'none';
+      reticleWrapEl.style.display = respawning ? 'none' : 'block';
+      zoomBadgeEl.style.display =
+        !isSpectating && !respawning && zoomAmount > 0.12 ? 'block' : 'none';
+      if (!isSpectating && !respawning && zoomAmount > 0.12) {
+        zoomBadgeEl.textContent = `ZOOM ${zoomMult.toFixed(1)}X`;
+      }
+    }
+  }
+  gunGroup.visible = !isSpectating && !respawning && !scoped;
+
   if (muzzleFlashTimer > 0) {
     muzzleFlashTimer -= dt;
     if (muzzleFlashTimer <= 0) {
@@ -1780,7 +2168,7 @@ function animate() {
     }
   }
 
-  if (mouseDownLeft && pointerLocked && WEAPONS[player.weaponId].autoFire) {
+  if (mouseDownLeft && pointerLocked && !respawning && !isSpectating && WEAPONS[player.weaponId].autoFire) {
     fireWeapon();
   }
 
@@ -1802,7 +2190,7 @@ function animate() {
   }
 
   // Local Grapple Rope (emanates directly from the blaster muzzle)
-  if (player.grapple.active) {
+  if (player.grapple.active && !respawning && !isSpectating) {
     grappleLine.visible = true;
     const startPt = new THREE.Vector3(0, 0.04, -0.38).applyMatrix4(gunGroup.matrixWorld);
     const attr = grappleLine.geometry.attributes.position as THREE.BufferAttribute;
@@ -1832,7 +2220,7 @@ function animate() {
     pv.core.position.y = Math.sin(elapsed * 2.8 + phase) * 0.28;
     pv.ring.rotation.z += dt * 1.5;
     pv.ring.position.y = -0.35 + Math.sin(elapsed * 2.8 + phase + 0.6) * 0.14;
-    if (pv.group.visible && player.pos.distanceTo(pv.pos) < 3.0 && pointerLocked) {
+    if (!respawning && !isSpectating && pv.group.visible && player.pos.distanceTo(pv.pos) < 3.0 && pointerLocked) {
       room?.send('claim_pickup', { pickupId: pv.id });
     }
   });
@@ -1855,7 +2243,7 @@ function animate() {
   });
 
   // Atrium Capture Ring check
-  if (gameMode === 'ctf' && player.carriedWord && room) {
+  if (gameMode === 'ctf' && !respawning && player.carriedWord && room) {
     const distXZ = Math.hypot(player.pos.x, player.pos.z);
     if (distXZ < 5.5 && Math.abs(player.pos.y + 10.5) < 4.5) {
       room.send('capture_token');
@@ -1943,7 +2331,7 @@ function animate() {
   }
 
   // 30Hz Network State Sync (includes Giant Sentinel freecam)
-  if (room && gameMode === 'ctf') {
+  if (room && gameMode === 'ctf' && !respawning) {
     netSendAccum += dt;
     if (netSendAccum >= 0.033) {
       netSendAccum = 0;

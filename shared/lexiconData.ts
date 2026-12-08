@@ -34,6 +34,7 @@ export interface WeaponDef {
   headshotMult: number;
   tracerColor: number;
   isSpecial: boolean;
+  hasScope?: boolean;
   autoFire?: boolean;
   duration?: number;
 }
@@ -627,6 +628,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     headshotMult: 2,
     tracerColor: 0xff2a85,
     isSpecial: true,
+    hasScope: true,
     duration: 30,
   },
   burst: {
@@ -693,10 +695,11 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     reloadTime: 1.3,
     pellets: 1,
     spread: 0.0002,
-    damage: 3,
+    damage: 6,
     headshotMult: 3,
     tracerColor: 0x00e676,
     isSpecial: true,
+    hasScope: true,
     duration: 30,
   },
 };

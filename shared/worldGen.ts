@@ -25,7 +25,7 @@ export interface AsteroidFieldData {
 export interface PickupSpawnPoint {
   id: string;
   kind: 'weapon' | 'powerup';
-  subType: WeaponId | 'overdrive' | 'surge';
+  subType: WeaponId | 'overdrive' | 'surge' | 'sentinel';
   pos: Vec3;
 }
 
@@ -665,16 +665,90 @@ export function generateWorldData(seed: number): {
 
   // Deterministic Weapon & Power-Up Pickups
   const pickups: PickupSpawnPoint[] = [];
+  const nudgeOpenAir = (pos: Vec3, dir: Vec3): Vec3 => {
+    const out = { ...pos };
+    for (let step = 0; step < 6; step++) {
+      if (sampleWorldField(asteroids, out.x, out.y, out.z).val < -0.6) break;
+      out.x += dir.x * 2.5;
+      out.y += dir.y * 2.5;
+      out.z += dir.z * 2.5;
+    }
+    return out;
+  };
+
+  // 1. 6 outer asteroid front approaches
   for (let i = 1; i < asteroids.length; i++) {
     const ast = asteroids[i];
     const wId = PICKUP_WEAPON_IDS[(i - 1) % PICKUP_WEAPON_IDS.length];
     const dirToCenter = v3Normalize({ x: -ast.center.x, y: -ast.center.y, z: -ast.center.z });
-    const pos: Vec3 = {
+    const rawPos: Vec3 = {
       x: ast.center.x + dirToCenter.x * (ast.outerRadius + 6.5),
       y: ast.center.y + dirToCenter.y * (ast.outerRadius + 6.5) + 2.0,
       z: ast.center.z + dirToCenter.z * (ast.outerRadius + 6.5),
     };
-    pickups.push({ id: `wpn_${i}`, kind: 'weapon', subType: wId, pos });
+    pickups.push({ id: `wpn_${i}`, kind: 'weapon', subType: wId, pos: nudgeOpenAir(rawPos, dirToCenter) });
+  }
+
+  // 2. 6 Central Atrium tunnel exit rims
+  for (let i = 0; i < 6; i++) {
+    const ang = (i / 6) * Math.PI * 2;
+    const outDir = v3Normalize({ x: Math.cos(ang), y: 0.12, z: Math.sin(ang) });
+    const rawPos: Vec3 = {
+      x: Math.cos(ang) * 48.5,
+      y: -1.5,
+      z: Math.sin(ang) * 48.5,
+    };
+    const wId = PICKUP_WEAPON_IDS[(i + 2) % PICKUP_WEAPON_IDS.length];
+    pickups.push({ id: `wpn_atrium_${i}`, kind: 'weapon', subType: wId, pos: nudgeOpenAir(rawPos, outDir) });
+  }
+
+  // 3. 6 mid-void grapple lane pickups
+  for (let i = 0; i < 6; i++) {
+    const ast = asteroids[i + 1];
+    const ang = Math.atan2(ast.center.z, ast.center.x) + (i % 2 === 0 ? 0.14 : -0.14);
+    const pos: Vec3 = {
+      x: Math.cos(ang) * 96,
+      y: ast.center.y * 0.65 + (i % 2 === 0 ? -4.5 : 8.5),
+      z: Math.sin(ang) * 96,
+    };
+    const wId = PICKUP_WEAPON_IDS[(i + 3) % PICKUP_WEAPON_IDS.length];
+    pickups.push({ id: `wpn_lane_${i}`, kind: 'weapon', subType: wId, pos });
+  }
+
+  // 4. 6 outer asteroid cave interior pickups
+  for (let i = 1; i < asteroids.length; i++) {
+    const ast = asteroids[i];
+    const wId = PICKUP_WEAPON_IDS[(i + 1) % PICKUP_WEAPON_IDS.length];
+    let pos: Vec3;
+    if (ast.caveNodes.length > 0) {
+      const limit = Math.min(ast.caveNodes.length, 24);
+      const picked = ast.caveNodes[Math.floor(rng() * limit)];
+      pos = { x: picked.x, y: picked.y + 0.8, z: picked.z };
+    } else {
+      pos = nudgeOpenAir(
+        { x: ast.center.x, y: ast.center.y + ast.outerRadius + 5.5, z: ast.center.z },
+        { x: 0, y: 1, z: 0 }
+      );
+    }
+    pickups.push({ id: `wpn_cave_${i}`, kind: 'weapon', subType: wId, pos });
+  }
+
+  // 5. 6 outer asteroid upper crest pickups
+  for (let i = 1; i < asteroids.length; i++) {
+    const ast = asteroids[i];
+    const ang = Math.atan2(ast.center.z, ast.center.x);
+    const rawPos: Vec3 = {
+      x: ast.center.x + Math.cos(ang + Math.PI / 2) * 6,
+      y: ast.center.y + ast.outerRadius + 6.5,
+      z: ast.center.z + Math.sin(ang + Math.PI / 2) * 6,
+    };
+    const wId = PICKUP_WEAPON_IDS[(i + 4) % PICKUP_WEAPON_IDS.length];
+    pickups.push({
+      id: `wpn_crest_${i}`,
+      kind: 'weapon',
+      subType: wId,
+      pos: nudgeOpenAir(rawPos, { x: 0, y: 1, z: 0 }),
+    });
   }
 
   for (let i = 0; i < 6; i++) {
@@ -688,6 +762,14 @@ export function generateWorldData(seed: number): {
     };
     pickups.push({ id: `pwr_${i}`, kind: 'powerup', subType: type, pos });
   }
+
+  // Giant Sentinel Core Powerup perched right on top of the Central Atrium asteroid
+  pickups.push({
+    id: 'pwr_sentinel',
+    kind: 'powerup',
+    subType: 'sentinel',
+    pos: nudgeOpenAir({ x: 0, y: 45.5, z: 0 }, { x: 0, y: 1, z: 0 }),
+  });
 
   // Deterministic Sentinel Drones
   const drones: DroneSpawnPoint[] = [];

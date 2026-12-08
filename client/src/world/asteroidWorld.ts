@@ -767,6 +767,11 @@ export function createPickupVisual(
     hexStr = w.hex;
     labelText = w.name;
     modelKey = w.id;
+  } else if (subType === 'sentinel') {
+    colorNum = 0xffab00;
+    hexStr = '#ffab00';
+    labelText = 'SENTINEL CORE // 10s PRISM';
+    modelKey = 'overdrive';
   } else if (subType === 'overdrive') {
     colorNum = 0xff2a85;
     hexStr = '#ff2a85';
@@ -780,18 +785,39 @@ export function createPickupVisual(
   }
 
   const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(1.25, 0.08, 8, 28),
+    new THREE.TorusGeometry(subType === 'sentinel' ? 1.8 : 1.25, subType === 'sentinel' ? 0.12 : 0.08, 8, 28),
     new THREE.MeshBasicMaterial({ color: colorNum, transparent: true, opacity: 0.78 })
   );
   ring.rotation.x = Math.PI / 2;
   group.add(ring);
 
-  const core =
-    Assets.cloneModel(modelKey, kind === 'weapon' ? 1.85 : 2.1, colorNum) ||
-    new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.65, 0),
-      new THREE.MeshStandardMaterial({ color: colorNum, emissive: colorNum, emissiveIntensity: 1.2 })
+  let core: THREE.Object3D;
+  if (subType === 'sentinel') {
+    const sentGroup = new THREE.Group();
+    const shell = new THREE.Mesh(
+      new THREE.OctahedronGeometry(1.1, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        emissive: 0xffab00,
+        emissiveIntensity: 1.35,
+        metalness: 0.75,
+        roughness: 0.2,
+      })
     );
+    const eye = new THREE.Mesh(
+      new THREE.SphereGeometry(0.45, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0xff2a85 })
+    );
+    sentGroup.add(shell, eye);
+    core = sentGroup;
+  } else {
+    core =
+      Assets.cloneModel(modelKey, kind === 'weapon' ? 1.85 : 2.1, colorNum) ||
+      new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.65, 0),
+        new THREE.MeshStandardMaterial({ color: colorNum, emissive: colorNum, emissiveIntensity: 1.2 })
+      );
+  }
   group.add(core);
 
   const lbl = makeLabelSprite(labelText, hexStr, 30, 0.78, 3.6, 0.8);
