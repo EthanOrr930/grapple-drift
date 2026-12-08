@@ -1293,11 +1293,12 @@ async function connectLAN() {
             ? `TIME'S UP! ANSWER: ${d.correctAnswer} — TOKEN LOCKED`
             : `MISS! ANSWER: ${d.correctAnswer} — TOKEN LOCKED FOR YOU`;
         }
+        showBanner(`MISS — ANSWER: ${d.correctAnswer}`, '#ff2a85', 2.4);
       }
 
       quizCloseTimer = setTimeout(() => {
         closeQuizModal(true);
-      }, d.correct ? 1050 : 1550);
+      }, d.correct ? 150 : 250);
     }
   );
 
