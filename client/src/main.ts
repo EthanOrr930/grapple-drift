@@ -7,6 +7,7 @@ import {
 } from '../../shared/lexiconData';
 import {
   generateWorldData,
+  isInsideAtriumSafeDome,
   sampleWorldField,
   sampleWorldNormal,
 } from '../../shared/worldGen';
@@ -383,7 +384,7 @@ function initSkinPreview() {
 // Local Player Physics & Combat State
 // ---------------------------------------------------------------------------
 const player = {
-  pos: new THREE.Vector3(0, -9.5, 14),
+  pos: new THREE.Vector3(0, -9.5, 7.2),
   vel: new THREE.Vector3(),
   yaw: 0,
   pitch: 0,
@@ -1163,7 +1164,7 @@ async function connectLAN() {
   room.onMessage('world_rebuilt', (data: { seed: number }) => {
     if (gameMode === 'ctf') {
       buildArenaFromSeed(data.seed);
-      player.pos.set(0, -9.5, 14);
+      player.pos.set(0, -9.5, 7.2);
       player.vel.set(0, 0, 0);
       stopGrapple();
       showBanner(`NEW SECTOR SEED: ${data.seed}`, '#00e5ff', 2.6);
@@ -1432,6 +1433,15 @@ async function connectLAN() {
     player.vel.x += (d.dirX || 0) * 14;
     player.vel.y += 4.5;
     player.vel.z += (d.dirZ || 0) * 14;
+    if (activeQuiz) {
+      const card = document.querySelector('#quiz-overlay .quiz-card') as HTMLElement | null;
+      if (card) {
+        card.classList.remove('under-fire');
+        void card.offsetWidth;
+        card.classList.add('under-fire');
+        setTimeout(() => card.classList.remove('under-fire'), 420);
+      }
+    }
     showBanner(`HIT BY ${d.attackerName.toUpperCase()}${d.headshot ? ' (HEADSHOT!)' : ''}`, '#ff2a85', 1.8);
   });
 
@@ -2043,9 +2053,7 @@ function updateHUD() {
   }
   const inSafeDome =
     gameMode === 'ctf' &&
-    Math.hypot(player.pos.x, player.pos.z) < 19.5 &&
-    player.pos.y > -16 &&
-    player.pos.y < 14;
+    isInsideAtriumSafeDome(player.pos.x, player.pos.y, player.pos.z);
   const zoneEl = document.getElementById('zone-pill')!;
   zoneEl.textContent =
     gameMode === 'gauntlet'

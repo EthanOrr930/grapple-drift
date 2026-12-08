@@ -15,6 +15,7 @@ import {
 import {
   generateWorldData,
   generateQuizTokenSpawns,
+  isInsideAtriumSafeDome,
   pickRespawnTokenPosition,
   sampleWorldField,
   AsteroidFieldData,
@@ -65,9 +66,9 @@ export class LexiconRoom extends Room {
 
   private getAtriumSpawn(slot: number): { x: number; y: number; z: number; yaw: number; label: string } {
     const ang = ((slot % 6) / 6) * Math.PI * 2;
-    const x = Math.cos(ang) * 14;
+    const x = Math.cos(ang) * 7.2;
     const y = -9.5;
-    const z = Math.sin(ang) * 14;
+    const z = Math.sin(ang) * 7.2;
     return { x, y, z, yaw: Math.atan2(x, z), label: 'MAIN ASTEROID (ATRIUM)' };
   }
 
@@ -283,6 +284,7 @@ export class LexiconRoom extends Room {
           expiresAt,
         });
         p.inQuiz = true;
+        p.invulnUntil = 0;
         p.grappleActive = false;
 
         client.send('quiz_start', {
@@ -311,9 +313,11 @@ export class LexiconRoom extends Room {
 
         if (now < target.invulnUntil) return;
 
-        const inDome = (x: number, y: number, z: number) =>
-          Math.hypot(x, z) < 19.5 && y > -16 && y < 14;
-        if (!target.spectating && (inDome(attacker.x, attacker.y, attacker.z) || inDome(target.x, target.y, target.z))) {
+        if (
+          !target.spectating &&
+          (isInsideAtriumSafeDome(attacker.x, attacker.y, attacker.z) ||
+            isInsideAtriumSafeDome(target.x, target.y, target.z))
+        ) {
           client.send('immune_hit', {});
           return;
         }
@@ -451,8 +455,7 @@ export class LexiconRoom extends Room {
       if (!target || target.id === p.id || this.isDead(target, now)) return;
 
       if (now < target.invulnUntil) return;
-      const inDome = (x: number, y: number, z: number) => Math.hypot(x, z) < 19.5 && y > -16 && y < 14;
-      if (!target.spectating && inDome(target.x, target.y, target.z)) {
+      if (!target.spectating && isInsideAtriumSafeDome(target.x, target.y, target.z)) {
         client.send('immune_hit', {});
         return;
       }

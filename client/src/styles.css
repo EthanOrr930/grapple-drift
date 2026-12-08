@@ -223,6 +223,7 @@ canvas#game-canvas {
 
 #banner {
   position: absolute;
+  z-index: 50;
   top: 108px;
   left: 50%;
   transform: translateX(-50%);
@@ -992,6 +993,11 @@ canvas#game-canvas {
   border-radius: 18px;
   padding: 22px 24px;
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.8), 0 0 38px rgba(0, 229, 255, 0.16);
+}
+.quiz-card.under-fire {
+  border-color: #ff2a85;
+  box-shadow: 0 0 42px rgba(255, 42, 133, 0.78);
+  animation: quiz-shake 0.35s ease;
 }
 .quiz-header {
   display: flex;
