@@ -9,6 +9,7 @@ export interface RemotePlayerAvatar {
   headHitbox: THREE.Mesh;
   sentinelHitbox: THREE.Mesh;
   grappleLine: THREE.Line;
+  tick: (dt: number) => void;
   updateFromState: (
     dt: number,
     opts: {
@@ -22,6 +23,7 @@ export interface RemotePlayerAvatar {
       carriedWord: string;
       carriedColor: string;
       walletTokens?: number;
+      inQuiz?: boolean;
       grappleActive: boolean;
       gx: number;
       gy: number;
@@ -191,6 +193,44 @@ export function createRemotePlayerAvatar(
   nameSprite.position.set(0, 1.05, 0);
   group.add(nameSprite);
 
+  // Quiz Ambush Beacon (shown when enemy is stuck answering a question)
+  const quizCanvas = document.createElement('canvas');
+  quizCanvas.width = 420;
+  quizCanvas.height = 72;
+  const qCtx = quizCanvas.getContext('2d')!;
+  qCtx.fillStyle = 'rgba(20, 10, 4, 0.88)';
+  qCtx.strokeStyle = '#ffab00';
+  qCtx.lineWidth = 3;
+  qCtx.beginPath();
+  qCtx.roundRect(8, 8, quizCanvas.width - 16, quizCanvas.height - 16, 14);
+  qCtx.fill();
+  qCtx.stroke();
+  qCtx.font = '800 28px "JetBrains Mono", monospace';
+  qCtx.textAlign = 'center';
+  qCtx.textBaseline = 'middle';
+  qCtx.fillStyle = '#ffab00';
+  qCtx.fillText('QUIZ · VULNERABLE', quizCanvas.width / 2, quizCanvas.height / 2 + 1);
+  const quizTex = new THREE.CanvasTexture(quizCanvas);
+  quizTex.minFilter = THREE.LinearFilter;
+  const quizSpriteMat = new THREE.SpriteMaterial({ map: quizTex, transparent: true, depthTest: true });
+  const quizSprite = new THREE.Sprite(quizSpriteMat);
+  quizSprite.scale.set(2.4, 0.42, 1);
+  quizSprite.position.set(0, 1.65, 0);
+  quizSprite.visible = false;
+  group.add(quizSprite);
+
+  const quizRingGeo = new THREE.TorusGeometry(0.95, 0.06, 8, 28);
+  const quizRingMat = new THREE.MeshBasicMaterial({
+    color: 0xffab00,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const quizRing = new THREE.Mesh(quizRingGeo, quizRingMat);
+  quizRing.rotation.x = Math.PI / 2;
+  quizRing.position.y = -0.35;
+  quizRing.visible = false;
+  group.add(quizRing);
+
   // 3x Giant Sentinel Mode mesh (shown when player is spectating)
   const sentinelGroup = new THREE.Group();
   const sBody = new THREE.Mesh(
@@ -219,15 +259,15 @@ export function createRemotePlayerAvatar(
   sentinelGroup.visible = false;
   group.add(sentinelGroup);
 
-  // Generous invisible PvP hitboxes aligned to character torso & head (scaled up in Sentinel mode)
-  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
-  const bodyHitbox = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 1.38, 10), hitMat);
-  bodyHitbox.position.y = -1.04;
+  // Generous invisible PvP hitboxes aligned to character torso & head (DoubleSide for point-blank shots)
+  const hitMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+  const bodyHitbox = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.64, 1.44, 10), hitMat);
+  bodyHitbox.position.y = -1.02;
   bodyHitbox.userData = { isRemotePlayer: true, playerId: id, isHead: false };
   group.add(bodyHitbox);
 
-  const headHitbox = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 10), hitMat);
-  headHitbox.position.y = -0.1;
+  const headHitbox = new THREE.Mesh(new THREE.SphereGeometry(0.46, 10, 10), hitMat);
+  headHitbox.position.y = -0.08;
   headHitbox.userData = { isRemotePlayer: true, playerId: id, isHead: true };
   group.add(headHitbox);
 
@@ -270,6 +310,79 @@ export function createRemotePlayerAvatar(
 
   const targetPos = new THREE.Vector3();
   let targetYaw = 0;
+  let currentSpectating = false;
+  let currentInQuiz = false;
+  let currentWalletTokens = 0;
+  let currentGrappleActive = false;
+  let currentGx = 0;
+  let currentGy = 0;
+  let currentGz = 0;
+  let quizPulseTime = Math.random() * Math.PI * 2;
+  let lastTickMs = 0;
+
+  const advanceVisuals = (dt: number) => {
+    if (group.position.lengthSq() < 0.0001 && targetPos.lengthSq() > 0.0001) {
+      group.position.copy(targetPos);
+    } else {
+      group.position.lerp(targetPos, Math.min(1, dt * 18));
+    }
+
+    let diff = targetYaw - group.rotation.y;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    group.rotation.y += diff * Math.min(1, dt * 18);
+
+    if (currentSpectating) {
+      sRing.rotation.z += dt * 1.8;
+    }
+
+    if (currentInQuiz && !currentSpectating) {
+      quizPulseTime += dt * 5.0;
+      const pulse = 1.0 + Math.sin(quizPulseTime) * 0.14;
+      quizRing.scale.setScalar(pulse);
+      quizRing.rotation.z += dt * 2.2;
+      quizRingMat.opacity = 0.65 + Math.sin(quizPulseTime) * 0.28;
+    }
+
+    const visibleOrbs = Math.min(8, Math.max(0, currentWalletTokens));
+    if (visibleOrbs > 0) {
+      walletOrbitTime += dt * 2.8;
+      const orbitRadius = currentSpectating ? 4.8 : 1.05;
+      const baseY = currentSpectating ? 0.6 : -0.45;
+      for (let i = 0; i < 8; i++) {
+        const orb = walletOrbs[i];
+        if (i < visibleOrbs) {
+          orb.visible = true;
+          const ang = walletOrbitTime + (i / visibleOrbs) * Math.PI * 2;
+          orb.position.set(
+            Math.cos(ang) * orbitRadius,
+            baseY + Math.sin(walletOrbitTime * 1.7 + i) * 0.18,
+            Math.sin(ang) * orbitRadius
+          );
+          orb.rotation.y += dt * 3.5;
+          orb.rotation.x += dt * 1.8;
+        } else {
+          orb.visible = false;
+        }
+      }
+    } else {
+      for (let i = 0; i < 8; i++) walletOrbs[i].visible = false;
+    }
+
+    if (currentGrappleActive) {
+      grappleLine.visible = true;
+      const posAttr = grappleLine.geometry.attributes.position as THREE.BufferAttribute;
+      posAttr.setXYZ(0, group.position.x, group.position.y + 0.1, group.position.z);
+      posAttr.setXYZ(1, currentGx, currentGy, currentGz);
+      posAttr.needsUpdate = true;
+    } else {
+      grappleLine.visible = false;
+    }
+
+    if (mixer) {
+      mixer.update(dt);
+    }
+  };
 
   return {
     id,
@@ -278,33 +391,33 @@ export function createRemotePlayerAvatar(
     headHitbox,
     sentinelHitbox,
     grappleLine,
+    tick(dt) {
+      advanceVisuals(dt);
+      lastTickMs = performance.now();
+    },
     updateFromState(dt, opts) {
       targetPos.set(opts.x, opts.y, opts.z);
-      if (group.position.lengthSq() < 0.0001) {
-        group.position.copy(targetPos);
-      } else {
-        group.position.lerp(targetPos, Math.min(1, dt * 18));
-      }
-
       targetYaw = opts.yaw;
-      // Shortest angular interpolation
-      let diff = targetYaw - group.rotation.y;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      group.rotation.y += diff * Math.min(1, dt * 18);
 
       const isSentinel = Boolean(opts.spectating);
+      currentSpectating = isSentinel;
+      currentInQuiz = Boolean(opts.inQuiz);
+      currentWalletTokens = opts.walletTokens ?? (opts.carriedWord ? 1 : 0);
+      currentGrappleActive = Boolean(opts.grappleActive);
+      currentGx = opts.gx;
+      currentGy = opts.gy;
+      currentGz = opts.gz;
+
       sentinelGroup.visible = isSentinel;
       sentinelHitbox.visible = isSentinel;
       bodyHitbox.visible = !isSentinel;
       headHitbox.visible = !isSentinel;
       auraRing.visible = !isSentinel;
       gunAnchor.visible = !isSentinel;
+      quizSprite.visible = currentInQuiz && !isSentinel;
+      quizRing.visible = currentInQuiz && !isSentinel;
       if (charData) charData.root.visible = !isSentinel;
       nameSprite.position.y = isSentinel ? 4.8 : 1.05;
-      if (isSentinel) {
-        sRing.rotation.z += dt * 1.8;
-      }
 
       if (isSentinel && opts.beamActive) {
         const endPt = new THREE.Vector3(opts.beamEx || 0, opts.beamEy || 0, opts.beamEz || 0);
@@ -328,41 +441,6 @@ export function createRemotePlayerAvatar(
 
       setWeapon(opts.weaponId);
 
-      const visibleOrbs = Math.min(8, Math.max(0, opts.walletTokens ?? (opts.carriedWord ? 1 : 0)));
-      if (visibleOrbs > 0) {
-        walletOrbitTime += dt * 2.8;
-        const orbitRadius = isSentinel ? 4.8 : 1.05;
-        const baseY = isSentinel ? 0.6 : -0.45;
-        for (let i = 0; i < 8; i++) {
-          const orb = walletOrbs[i];
-          if (i < visibleOrbs) {
-            orb.visible = true;
-            const ang = walletOrbitTime + (i / visibleOrbs) * Math.PI * 2;
-            orb.position.set(
-              Math.cos(ang) * orbitRadius,
-              baseY + Math.sin(walletOrbitTime * 1.7 + i) * 0.18,
-              Math.sin(ang) * orbitRadius
-            );
-            orb.rotation.y += dt * 3.5;
-            orb.rotation.x += dt * 1.8;
-          } else {
-            orb.visible = false;
-          }
-        }
-      } else {
-        for (let i = 0; i < 8; i++) walletOrbs[i].visible = false;
-      }
-
-      if (opts.grappleActive) {
-        grappleLine.visible = true;
-        const posAttr = grappleLine.geometry.attributes.position as THREE.BufferAttribute;
-        posAttr.setXYZ(0, group.position.x, group.position.y + 0.1, group.position.z);
-        posAttr.setXYZ(1, opts.gx, opts.gy, opts.gz);
-        posAttr.needsUpdate = true;
-      } else {
-        grappleLine.visible = false;
-      }
-
       if (mixer && idleAction && runAction) {
         const moving = opts.speed > 2.2;
         const desired = moving ? runAction : idleAction;
@@ -371,7 +449,10 @@ export function createRemotePlayerAvatar(
           desired.reset().fadeIn(0.15).play();
           activeAction = desired;
         }
-        mixer.update(dt);
+      }
+
+      if (performance.now() - lastTickMs > 100) {
+        advanceVisuals(dt);
       }
     },
     dispose() {
@@ -385,6 +466,10 @@ export function createRemotePlayerAvatar(
       walletOrbGeo.dispose();
       walletOrbMatGold.dispose();
       walletOrbMatCyan.dispose();
+      quizRingGeo.dispose();
+      quizRingMat.dispose();
+      quizTex.dispose();
+      quizSpriteMat.dispose();
     },
   };
 }

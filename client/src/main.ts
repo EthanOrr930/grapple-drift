@@ -907,6 +907,7 @@ function fireWeapon() {
     });
     remotePlayers.forEach((rp) => {
       if (!rp.group.visible) return;
+      rp.group.updateMatrixWorld(true);
       if (rp.sentinelHitbox.visible) castTargets.push(rp.sentinelHitbox);
       else castTargets.push(rp.headHitbox, rp.bodyHitbox);
     });
@@ -936,9 +937,17 @@ function fireWeapon() {
     }
     dir.normalize();
 
-    const rc = new THREE.Raycaster(origin, dir, 0.2, 260);
+    const rc = new THREE.Raycaster(origin, dir, 0.05, 260);
     const hits = rc.intersectObjects(castTargets, false);
-    const endPt = hits.length > 0 ? hits[0].point : origin.clone().addScaledVector(dir, 140);
+    const firstHit = hits[0];
+    let hit = firstHit;
+    if (firstHit && !firstHit.object.userData?.isRemotePlayer && !firstHit.object.userData?.isAsteroid) {
+      const wallHit = hits.find((h) => Boolean(h.object.userData?.isAsteroid));
+      const wallDist = wallHit ? wallHit.distance : Infinity;
+      const playerHit = hits.find((h) => Boolean(h.object.userData?.isRemotePlayer) && h.distance < wallDist);
+      if (playerHit) hit = playerHit;
+    }
+    const endPt = hit ? hit.point : origin.clone().addScaledVector(dir, 140);
 
     spawnTracer(tracerStart, endPt, w.tracerColor);
     room?.send('fire_fx', {
@@ -947,8 +956,8 @@ function fireWeapon() {
       color: w.tracerColor,
     });
 
-    if (hits.length > 0) {
-      const hitObj = hits[0].object;
+    if (hit) {
+      const hitObj = hit.object;
       const ud = hitObj.userData;
       spawnImpactParticles(endPt, w.tracerColor, 6);
 
@@ -1823,7 +1832,7 @@ async function connectLAN() {
     let bestLeaderScore = 0;
 
     state.players.forEach((p, id) => {
-      const alive = p.hp > 0 && p.respawnUntil <= now;
+      const alive = p.hp > 0 && p.respawnUntil === 0;
       if (p.score > bestLeaderScore) {
         bestLeaderScore = p.score;
         bestLeaderName = p.name;
@@ -1850,6 +1859,7 @@ async function connectLAN() {
         x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed,
         weaponId: p.weaponId, carriedWord: p.carriedWord, carriedColor: p.carriedColor,
         walletTokens: p.walletTokens || 0,
+        inQuiz: Boolean(p.inQuiz),
         grappleActive: alive && !p.spectating && p.grappleActive, gx: p.gx, gy: p.gy, gz: p.gz,
         name: p.name, colorHex: p.colorHex, spectating: alive && p.spectating,
         beamActive: alive && p.beamActive, beamFocus: p.beamFocus,
@@ -1964,11 +1974,11 @@ function updatePersonTracker() {
 
   const sinY = Math.sin(player.yaw);
   const cosY = Math.cos(player.yaw);
-  const nowTracker = Date.now();
   const targets: Array<{
     name: string;
     colorHex: string;
     spectating: boolean;
+    inQuiz: boolean;
     walletTokens: number;
     dist: number;
     horizDist: number;
@@ -1978,7 +1988,7 @@ function updatePersonTracker() {
   }> = [];
 
   room.state.players.forEach((p, id) => {
-    if (id === room!.sessionId || p.hp <= 0 || p.respawnUntil > nowTracker) return;
+    if (id === room!.sessionId || p.hp <= 0 || p.respawnUntil > 0) return;
     const rp = remotePlayers.get(id);
     const tx = rp ? rp.group.position.x : p.x;
     const ty = rp ? rp.group.position.y : p.y;
@@ -1992,6 +2002,7 @@ function updatePersonTracker() {
       name: p.name || 'DRIFTER',
       colorHex: p.colorHex || '#00e5ff',
       spectating: Boolean(p.spectating),
+      inQuiz: Boolean(p.inQuiz),
       walletTokens: p.walletTokens || 0,
       dist: Math.hypot(dx, dy, dz),
       horizDist: Math.hypot(localRight, localFwd),
@@ -2073,7 +2084,13 @@ function updatePersonTracker() {
         ctx.fill();
         ctx.stroke();
       } else {
-        if (t.walletTokens > 0) {
+        if (t.inQuiz) {
+          ctx.strokeStyle = '#ff2a85';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(bx, by, 7.5 + Math.sin(Date.now() * 0.012) * 1.5, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (t.walletTokens > 0) {
           ctx.strokeStyle = '#ffab00';
           ctx.lineWidth = 2;
           ctx.beginPath();
@@ -2125,9 +2142,11 @@ function updatePersonTracker() {
           const elev = t.dy > 8 ? '↑' : t.dy < -8 ? '↓' : '';
           const badge = t.spectating
             ? '<span class="tracker-badge sent">SENT</span>'
-            : t.walletTokens > 0
-              ? `<span class="tracker-badge tok">${t.walletTokens}T</span>`
-              : '';
+            : t.inQuiz
+              ? `<span class="tracker-badge quiz">QUIZ${t.walletTokens > 0 ? ` · ${t.walletTokens}T` : ''}</span>`
+              : t.walletTokens > 0
+                ? `<span class="tracker-badge tok">${t.walletTokens}T</span>`
+                : '';
           const safeName = escapeHtml(t.name.slice(0, 9));
           return `<div class="tracker-row"><span class="tracker-left"><span style="color:#94a3b8;">${dir}${elev}</span><span style="color:${t.colorHex};font-weight:700;">${safeName}</span>${badge}</span><span class="tracker-dist">${Math.round(t.dist)}m</span></div>`;
         })
@@ -2732,6 +2751,7 @@ function animate() {
         const rcTargets: THREE.Object3D[] = asteroids.map((a) => a.mesh);
         remotePlayers.forEach((rp) => {
           if (!rp.group.visible) return;
+          rp.group.updateMatrixWorld(true);
           if (rp.sentinelHitbox.visible) rcTargets.push(rp.sentinelHitbox);
           else rcTargets.push(rp.headHitbox, rp.bodyHitbox);
         });
@@ -2856,6 +2876,19 @@ function animate() {
     // Camera sync
     camera.position.copy(player.pos);
     camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
+  }
+
+  remotePlayers.forEach((rp) => {
+    if (rp.group.visible) rp.tick(dt);
+  });
+
+  if (activeQuiz) {
+    const qHpEl = document.getElementById('quiz-hp');
+    if (qHpEl) {
+      const curHp = Math.max(0, Math.ceil(player.hp));
+      qHpEl.textContent = `HP ${curHp}/${player.maxHp}`;
+      qHpEl.classList.toggle('low', curHp <= 2 || player.damagePulse > 0.15);
+    }
   }
 
   if (activeQuiz && !activeQuiz.answered) {

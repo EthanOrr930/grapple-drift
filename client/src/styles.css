@@ -805,6 +805,11 @@ canvas#game-canvas {
   border: 1px solid #ff2a85;
   color: #ff2a85;
 }
+.tracker-badge.quiz {
+  background: rgba(255, 171, 0, 0.24);
+  border: 1px solid #ff2a85;
+  color: #ff2a85;
+}
 .tracker-dist {
   color: var(--muted);
   flex-shrink: 0;
@@ -1015,6 +1020,24 @@ canvas#game-canvas {
   background: rgba(0, 229, 255, 0.14);
   border: 1px solid rgba(0, 229, 255, 0.5);
   color: var(--cyan);
+}
+.quiz-hp-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 230, 118, 0.14);
+  border: 1px solid rgba(0, 230, 118, 0.55);
+  color: #00e676;
+  transition: all 0.15s ease;
+}
+.quiz-hp-badge.low {
+  background: rgba(255, 42, 133, 0.2);
+  border-color: #ff2a85;
+  color: #ff2a85;
+  box-shadow: 0 0 12px rgba(255, 42, 133, 0.5);
 }
 .quiz-timer-num {
   font-family: 'JetBrains Mono', monospace;
