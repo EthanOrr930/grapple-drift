@@ -1,0 +1,37 @@
+{
+  "name": "vector-extraction",
+  "version": "1.0.0",
+  "description": "Vector Extraction: 3D First-Person PvP Educational Game for Teaching RAG",
+  "type": "module",
+  "scripts": {
+    "setup:assets": "node scripts/fetch-assets.mjs",
+    "dev": "concurrently \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:client": "vite",
+    "build": "vite build && tsc --noEmit",
+    "start": "tsx server/index.ts"
+  },
+  "dependencies": {
+    "@colyseus/schema": "^5.0.52",
+    "@colyseus/sdk": "^0.18.10",
+    "alea": "^1.0.1",
+    "colyseus": "^0.18.12",
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "qrcode": "^1.5.4",
+    "simplex-noise": "^4.0.3",
+    "three": "^0.187.0",
+    "three-mesh-bvh": "^0.10.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.1",
+    "@types/node": "^22.15.0",
+    "@types/qrcode": "^1.5.5",
+    "@types/three": "^0.187.0",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

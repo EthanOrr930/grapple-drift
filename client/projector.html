@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LEXICON // DRIFT — Classroom Projector</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Space+Grotesk:wght@500;700&display=swap');
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #050811; color: #f1f5f9;
+      font-family: 'Space Grotesk', system-ui, sans-serif;
+    }
+    canvas#proj-canvas { display: block; width: 100%; height: 100%; }
+    .proj-hud {
+      position: fixed; inset: 0; pointer-events: none; padding: 20px;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .proj-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    .card {
+      pointer-events: auto;
+      background: rgba(8, 13, 24, 0.84);
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      backdrop-filter: blur(12px);
+      border-radius: 14px;
+      padding: 14px 18px;
+    }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+    .phrase-box {
+      text-align: center;
+      font-size: 22px; font-weight: 800;
+      padding: 12px 26px;
+      border-color: rgba(0, 229, 255, 0.55);
+    }
+    .phrase-box span.blank { color: #ffab00; text-decoration: underline; }
+    .standings { width: 320px; }
+    .standings h3 { margin: 0 0 10px 0; font-size: 13px; color: #00e5ff; letter-spacing: 0.14em; }
+    .row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.08);
+      font-size: 13px;
+    }
+    .proj-bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+    .btn {
+      padding: 9px 14px; border-radius: 8px;
+      border: 1px solid rgba(0, 229, 255, 0.4);
+      background: rgba(0, 229, 255, 0.12); color: #f1f5f9;
+      font-family: 'JetBrains Mono', monospace; font-size: 12px; font-weight: 700;
+      cursor: pointer;
+    }
+    .btn:hover { background: rgba(0, 229, 255, 0.25); }
+    #proj-banner {
+      position: fixed; top: 94px; left: 50%; transform: translateX(-50%);
+      background: rgba(6, 12, 24, 0.94); border: 1px solid #00e676;
+      border-radius: 12px; padding: 12px 26px; font-size: 16px; font-weight: 700;
+      opacity: 0; transition: opacity 0.25s ease;
+    }
+    #proj-banner.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <canvas id="proj-canvas"></canvas>
+  <div id="proj-banner" class="mono"></div>
+  <div class="proj-hud">
+    <div class="proj-top">
+      <div class="card">
+        <div class="mono" style="font-size:11px; color:#00e5ff; letter-spacing:0.16em;">CLASSROOM SPECTATOR</div>
+        <div style="font-size:20px; font-weight:800;">LEXICON // DRIFT</div>
+        <div id="proj-lan-url" class="mono" style="font-size:12px; color:#94a3b8; margin-top:4px;">Connecting...</div>
+        <img id="proj-qr" style="width:110px; height:110px; margin-top:8px; border-radius:8px; display:none;" />
+      </div>
+
+      <div class="card phrase-box" id="proj-phrase">
+        Phrase: <span class="blank">____</span>
+      </div>
+
+      <div class="card standings">
+        <h3 class="mono">LIVE STANDINGS</h3>
+        <div id="proj-standings"></div>
+      </div>
+    </div>
+
+    <div class="proj-bottom">
+      <div class="card mono" id="proj-meta" style="font-size:12px; color:#94a3b8;">
+        SEED 4072 · 0 PLAYERS CONNECTED
+      </div>
+      <div class="card" style="display:flex; gap:10px;">
+        <button id="btn-proj-seed" class="btn">NEW SEED</button>
+        <button id="btn-proj-round" class="btn">NEXT PHRASE</button>
+        <button id="btn-proj-reset" class="btn">RESET SCORES</button>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="/src/projector.ts"></script>
+</body>
+</html>

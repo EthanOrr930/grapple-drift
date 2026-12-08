@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LEXICON // DRIFT — LAN Asteroid Arena</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <div id="boot-screen">
+    <div class="boot-title">LEXICON // DRIFT</div>
+    <div class="boot-bar-wrap"><div id="boot-bar" class="boot-bar-fill"></div></div>
+    <div id="boot-sub" class="boot-sub">INITIALIZING KENNEY GLB ASSETS...</div>
+  </div>
+
+  <div id="hud">
+    <div id="top-bar">
+      <div id="zone-pill" class="hud-pill">CENTRAL ATRIUM</div>
+      <div id="compass-wrap">
+        <div id="compass"></div>
+        <div id="phrase-pill">Phrase: <span class="blank">____</span></div>
+      </div>
+      <div id="score-pill" class="hud-pill">SCORE 0 · CAP 0 · SEED 4072</div>
+    </div>
+
+    <div id="banner"></div>
+
+    <div id="reticle-wrap">
+      <div class="reticle-ring"></div>
+      <div id="reticle-dot"></div>
+      <div id="hitmarker"></div>
+      <div id="sentinel-meter" style="display:none;">
+        <div class="sm-bar-bg"><div id="sm-fuel-fill" class="sm-bar-fill"></div></div>
+        <div id="sm-label" class="sm-label">PRISM 10.0s</div>
+      </div>
+    </div>
+
+    <div id="gauntlet-hud" class="hud-pill">
+      <div id="gauntlet-timer">TIME 0.00s</div>
+      <div id="gauntlet-targets">TARGETS 0 / 5</div>
+    </div>
+
+    <div id="bottom-left">
+      <div id="tag-feed"></div>
+      <div class="hp-row" id="hp-row">
+        <div class="hp-pip on"></div>
+        <div class="hp-pip on"></div>
+        <div class="hp-pip on"></div>
+        <div class="hp-pip on"></div>
+        <div class="hp-pip on"></div>
+        <div class="hp-pip on"></div>
+      </div>
+      <div id="grapple-pip" class="hud-pill">GRAPPLE [RMB] READY</div>
+      <div id="buff-row"></div>
+    </div>
+
+    <div id="token-hud" class="hud-pill">
+      <div id="return-arrow" class="return-arrow" style="display:none;"></div>
+      <div class="word">NO TOKEN CARRIED</div>
+      <div id="token-sub" style="font-size: 11px; color: #94a3b8;">SHOOT A WORD CRYSTAL IN THE ASTEROIDS</div>
+    </div>
+
+    <div id="round-summary" class="round-summary" style="display:none;"></div>
+
+    <div id="weapon-hud" class="hud-pill">
+      <div id="weapon-name">PULSE PISTOL</div>
+      <div id="weapon-ammo">10 / 10</div>
+      <div id="weapon-timer"></div>
+    </div>
+  </div>
+
+  <div id="scoreboard">
+    <h3>LIVE LAN STANDINGS [TAB]</h3>
+    <table class="sb-table">
+      <thead>
+        <tr>
+          <th>DRIFTER</th>
+          <th>CARRYING</th>
+          <th>CAPTURES</th>
+          <th>TAGS</th>
+          <th>SCORE</th>
+        </tr>
+      </thead>
+      <tbody id="sb-body"></tbody>
+    </table>
+  </div>
+
+  <div id="overlay">
+    <div class="overlay-card">
+      <div>
+        <div class="brand-tag">MARCHING CUBES · TRON BLOOM · COLYSEUS LAN</div>
+        <h1 class="overlay-title">LEXICON // DRIFT</h1>
+        <p class="overlay-sub">
+          Grapple across 6 procedural Marching Cubes asteroids, shatter semantic word crystals (3 hits),
+          tag rivals to knock tokens loose, and lock the best-fit word into the Central Atrium ring.
+        </p>
+
+        <label class="field-label" for="player-name-input">CALLSIGN</label>
+        <input id="player-name-input" type="text" maxlength="18" placeholder="Enter your name..." />
+
+        <label class="field-label">AVATAR CHASSIS (UNIQUE PER PLAYER)</label>
+        <div class="skin-picker-row">
+          <canvas id="skin-preview" width="132" height="150"></canvas>
+          <div id="avatar-grid" class="avatar-grid"></div>
+        </div>
+
+        <div id="lobby-panel" class="lobby-panel" style="display:none;">
+          <div class="brand-tag" style="margin-bottom:6px;">LOBBY ROSTER</div>
+          <div id="lobby-roster" class="lobby-roster"></div>
+          <div id="lobby-status" class="lobby-status">WAITING FOR VIP HOST...</div>
+        </div>
+
+        <div class="btn-row" style="margin-bottom: 12px;">
+          <button id="btn-play-lan" class="btn primary">JOIN LAN LOBBY</button>
+          <button id="btn-start-match" class="btn primary" style="display:none;">★ START MATCH (VIP)</button>
+          <button id="btn-gauntlet" class="btn amber">GAUNTLET RUN</button>
+          <button id="btn-resume" class="btn" style="display:none;">ENTER ARENA</button>
+        </div>
+
+        <div class="btn-row">
+          <button id="btn-new-seed" class="btn">NEW SEED</button>
+          <button id="btn-next-round" class="btn">NEXT PHRASE</button>
+          <button id="btn-bloom" class="btn">BLOOM: ON</button>
+          <button id="btn-mute" class="btn">AUDIO: ON</button>
+          <a class="btn" href="/projector.html" target="_blank">PROJECTOR</a>
+        </div>
+      </div>
+
+      <div class="lan-box">
+        <div class="brand-tag" style="margin-bottom:0;">CLASSROOM LAN JOIN</div>
+        <div id="lan-url" class="lan-url">Detecting LAN IP...</div>
+        <img id="lan-qr" class="qr-img" alt="LAN QR Code" style="display:none;" />
+        <div class="controls-list">
+          <b>WASD</b> Move · <b>SHIFT</b> Sprint · <b>SPACE</b> Jump<br/>
+          <b>LMB</b> Shoot · <b>RMB / E</b> Grapple · <b>C</b> Fast Fall<br/>
+          <b>R</b> Reload · <b>Q / G</b> Drop Token · <b>F</b> Flashlight<br/>
+          <b>TAB</b> Live LAN Leaderboard · <b>ESC</b> Menu
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
