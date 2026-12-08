@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
@@ -12,6 +13,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 2567;
 const CLIENT_PORT = Number(process.env.CLIENT_PORT) || 5173;
 const IS_PROD = process.env.NODE_ENV === 'production';
+const SERVE_STATIC =
+  IS_PROD || Boolean(process.env.RENDER) || process.env.SERVE_STATIC === 'true';
 
 function getLanIp(): string {
   const nets = os.networkInterfaces();
@@ -32,6 +35,7 @@ function getLanIp(): string {
 }
 
 const app = express();
+app.set('trust proxy', 1);
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
@@ -60,12 +64,15 @@ app.get('/api/health', (_req, res) => {
 
 app.get('/api/info', async (req, res) => {
   const ip = getLanIp();
-  const targetPort = IS_PROD ? PORT : CLIENT_PORT;
+  const targetPort = SERVE_STATIC ? PORT : CLIENT_PORT;
   const hostHeader = req.get('host') || `${ip}:${PORT}`;
+  const proto = (req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
   const isLocalReq = hostHeader.startsWith('localhost') || hostHeader.startsWith('127.');
-  const lanUrl = isLocalReq
-    ? `http://${ip}:${targetPort}`
-    : `${req.protocol}://${hostHeader.replace(`:${PORT}`, `:${targetPort}`)}`;
+  const lanUrl = SERVE_STATIC
+    ? `${proto}://${hostHeader}`
+    : isLocalReq
+      ? `http://${ip}:${targetPort}`
+      : `${proto}://${hostHeader.replace(`:${PORT}`, `:${targetPort}`)}`;
 
   let qrDataUrl = '';
   try {
@@ -87,8 +94,8 @@ app.get('/api/info', async (req, res) => {
   });
 });
 
-if (IS_PROD) {
-  const clientDist = path.resolve(__dirname, '../dist/client');
+const clientDist = path.resolve(__dirname, '../dist/client');
+if (SERVE_STATIC && fs.existsSync(clientDist)) {
   app.use(express.static(clientDist));
   app.get('/projector', (_req, res) => {
     res.sendFile(path.join(clientDist, 'projector.html'));
@@ -101,6 +108,6 @@ if (IS_PROD) {
 gameServer.listen(PORT, '0.0.0.0').then(() => {
   const ip = getLanIp();
   console.log(`\n🚀 LEXICON // DRIFT Colyseus LAN Server listening on http://0.0.0.0:${PORT}`);
-  console.log(`🌐 Classroom LAN URL: http://${ip}:${IS_PROD ? PORT : CLIENT_PORT}`);
-  console.log(`📽  Projector URL:     http://${ip}:${IS_PROD ? PORT : CLIENT_PORT}/projector.html\n`);
+  console.log(`🌐 Classroom LAN URL: http://${ip}:${SERVE_STATIC ? PORT : CLIENT_PORT}`);
+  console.log(`📽  Projector URL:     http://${ip}:${SERVE_STATIC ? PORT : CLIENT_PORT}/projector.html\n`);
 });
