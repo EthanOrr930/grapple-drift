@@ -6,6 +6,7 @@ import {
   WeaponId,
 } from '../../shared/lexiconData';
 import {
+  carveAsteroidSphere,
   generateWorldData,
   isInsideAtriumSafeDome,
   sampleWorldField,
@@ -287,6 +288,7 @@ let beamFiring = false;
 let beamFocus = 0.0;
 let beamHitTimer = 0.0;
 let beamSyncTimer = 0.0;
+let beamCarveTimer = 0.0;
 let sentinelGraceUntil = 0;
 
 // First-person Last Prism visuals (5 converging rainbow beams + central Death Ray)
@@ -762,6 +764,26 @@ function buildArenaFromSeed(seed: number) {
   crystalMeshes = buildEnvironmentalDetails(worldGroup, asteroids, animatedProps, seed);
 }
 
+function applyAsteroidCarve(
+  astIndex: number,
+  x: number,
+  y: number,
+  z: number,
+  r: number,
+  spawnFx: boolean
+) {
+  const ast = asteroids[astIndex];
+  if (!ast || ast.isCenter) return;
+  if (carveAsteroidSphere(ast, x, y, z, r)) {
+    const newGeo = buildMarchingCubesGeometry(ast.field, ast.N, ast.voxelSize, ast.center);
+    ast.mesh.geometry.dispose();
+    ast.mesh.geometry = newGeo;
+    if (spawnFx) {
+      spawnImpactParticles(new THREE.Vector3(x, y, z), 0xffab00, 10);
+    }
+  }
+}
+
 function startGauntletMode() {
   gameMode = 'gauntlet';
   clearWorldGroup();
@@ -1186,6 +1208,40 @@ async function connectLAN() {
     }
   });
 
+  room.onMessage('asteroids_reset', (data: { seed: number }) => {
+    if (gameMode === 'ctf') {
+      buildArenaFromSeed(data.seed);
+    }
+  });
+
+  room.onMessage(
+    'asteroid_carve',
+    (d: { astIndex: number; x: number; y: number; z: number; r: number }) => {
+      if (gameMode !== 'ctf') return;
+      applyAsteroidCarve(d.astIndex, d.x, d.y, d.z, d.r, true);
+    }
+  );
+
+  room.onMessage(
+    'asteroid_carves_sync',
+    (d: { carves: Array<{ astIndex: number; x: number; y: number; z: number; r: number }> }) => {
+      if (gameMode !== 'ctf' || !Array.isArray(d?.carves)) return;
+      const dirty = new Set<number>();
+      for (const c of d.carves) {
+        const ast = asteroids[c.astIndex];
+        if (ast && !ast.isCenter && carveAsteroidSphere(ast, c.x, c.y, c.z, c.r)) {
+          dirty.add(c.astIndex);
+        }
+      }
+      dirty.forEach((idx) => {
+        const ast = asteroids[idx];
+        const newGeo = buildMarchingCubesGeometry(ast.field, ast.N, ast.voxelSize, ast.center);
+        ast.mesh.geometry.dispose();
+        ast.mesh.geometry = newGeo;
+      });
+    }
+  );
+
   room.onMessage('fire_fx', (d: { sx: number; sy: number; sz: number; ex: number; ey: number; ez: number; color: number }) => {
     spawnTracer(new THREE.Vector3(d.sx, d.sy, d.sz), new THREE.Vector3(d.ex, d.ey, d.ez), d.color || 0x00e5ff);
   });
@@ -1397,6 +1453,7 @@ async function connectLAN() {
       fromY: number;
       fromZ: number;
       count: number;
+      sentinelBounty?: number;
       attackerName: string;
       targetName: string;
       colorHex: string;
@@ -1404,11 +1461,11 @@ async function connectLAN() {
       spawnFlyingHeistTokens(new THREE.Vector3(d.fromX, d.fromY, d.fromZ), d.toId, d.count, d.colorHex);
       if (d.toId === room?.sessionId) {
         AudioFX.tokenClaim();
-        showBanner(
-          `HEIST! STOLE ${d.count} TOKEN${d.count > 1 ? 'S' : ''} FROM ${d.targetName.toUpperCase()}!`,
-          '#ffab00',
-          3.6
-        );
+        const msg =
+          d.sentinelBounty && d.sentinelBounty > 0
+            ? `SENTINEL BOUNTY! +${d.count} TOKEN${d.count > 1 ? 'S' : ''} FROM ${d.targetName.toUpperCase()}!`
+            : `HEIST! STOLE ${d.count} TOKEN${d.count > 1 ? 'S' : ''} FROM ${d.targetName.toUpperCase()}!`;
+        showBanner(msg, '#ffab00', 3.6);
       } else if (d.fromId === room?.sessionId) {
         localWalletTokens = 0;
         showBanner(
@@ -2715,11 +2772,25 @@ function animate() {
           prismOuterMat.color.setHSL((elapsed * 0.6) % 1, 0.95, 0.58);
 
           beamHitTimer -= dt;
+          beamCarveTimer -= dt;
           if (hits.length > 0 && hits[0].object.userData?.isRemotePlayer && beamHitTimer <= 0) {
             beamHitTimer = 0.14;
             triggerHitmarker(false);
             AudioFX.hit(false);
             room?.send('beam_hit', { targetId: hits[0].object.userData.playerId });
+          } else if (hits.length > 0 && hits[0].object.userData?.isAsteroid && beamCarveTimer <= 0) {
+            const astIndex = asteroids.findIndex((a) => a.mesh === hits[0].object);
+            if (astIndex >= 1 && !asteroids[astIndex].isCenter) {
+              beamCarveTimer = 0.22;
+              const carvePt = endPt.clone().addScaledVector(fwd, 0.85);
+              room?.send('carve_asteroid', {
+                astIndex,
+                x: +carvePt.x.toFixed(2),
+                y: +carvePt.y.toFixed(2),
+                z: +carvePt.z.toFixed(2),
+                r: 3.2,
+              });
+            }
           }
           if (Math.random() < 0.45) spawnImpactParticles(endPt, 0x00e5ff, 2);
         }

@@ -13,6 +13,7 @@ import {
   WeaponId,
 } from '../../shared/lexiconData.js';
 import {
+  carveAsteroidSphere,
   generateWorldData,
   generateQuizTokenSpawns,
   isInsideAtriumSafeDome,
@@ -52,6 +53,8 @@ export class LexiconRoom extends Room {
   private activeQuizzes = new Map<string, ActiveQuiz>();
   private tokenSeq = 0;
   private pendingTokenRespawns: Array<{ astIndex: number; spawnAt: number }> = [];
+  private asteroidCarves: Array<{ astIndex: number; x: number; y: number; z: number; r: number }> = [];
+  private lastCarveAt = new Map<string, number>();
 
   private isHost(client: Client): boolean {
     return (
@@ -102,10 +105,21 @@ export class LexiconRoom extends Room {
     }
   }
 
-  private transferWalletOnKill(attacker: PlayerState, target: PlayerState) {
+  private resetAsteroidCarves(broadcastRebuild = true) {
+    if (this.asteroidCarves.length === 0) return;
+    this.asteroidCarves = [];
+    this.lastCarveAt.clear();
+    this.asteroids = generateWorldData(this.state.worldSeed).asteroids;
+    if (broadcastRebuild) {
+      this.broadcast('asteroids_reset', { seed: this.state.worldSeed });
+    }
+  }
+
+  private transferWalletOnKill(attacker: PlayerState, target: PlayerState, bonusTokens = 0) {
     const stolen = target.walletTokens;
-    if (stolen <= 0) return;
-    attacker.walletTokens += stolen;
+    const totalGain = stolen + bonusTokens;
+    if (totalGain <= 0) return;
+    attacker.walletTokens += totalGain;
     target.walletTokens = 0;
     this.broadcast('tokens_stolen', {
       fromId: target.id,
@@ -113,10 +127,11 @@ export class LexiconRoom extends Room {
       fromX: target.x,
       fromY: target.y + 0.5,
       fromZ: target.z,
-      count: stolen,
+      count: totalGain,
+      sentinelBounty: bonusTokens,
       attackerName: attacker.name,
       targetName: target.name,
-      colorHex: target.colorHex,
+      colorHex: bonusTokens > 0 ? '#ffab00' : target.colorHex,
     });
   }
 
@@ -355,7 +370,7 @@ export class LexiconRoom extends Room {
           attacker.score += 150;
           attacker.tags += 1;
 
-          this.transferWalletOnKill(attacker, target);
+          this.transferWalletOnKill(attacker, target, wasSentinel ? 2 : 0);
           this.killPlayerToRespawn(
             target,
             wasSentinel
@@ -489,7 +504,7 @@ export class LexiconRoom extends Room {
         p.score += 150;
         p.tags += 1;
 
-        this.transferWalletOnKill(p, target);
+        this.transferWalletOnKill(p, target, wasSentinel ? 2 : 0);
         this.killPlayerToRespawn(
           target,
           wasSentinel
@@ -521,6 +536,33 @@ export class LexiconRoom extends Room {
         });
       }
     });
+
+    this.onMessage(
+      'carve_asteroid',
+      (client, data: { astIndex: number; x: number; y: number; z: number; r?: number }) => {
+        const p = this.state.players.get(client.sessionId);
+        const now = Date.now();
+        if (!p || !p.spectating || !p.beamActive || p.beamFocus < 0.85 || this.isDead(p, now)) return;
+        if (now - (this.lastCarveAt.get(p.id) || 0) < 180) return;
+
+        const astIndex = Number(data?.astIndex);
+        const ast = Number.isInteger(astIndex) ? this.asteroids[astIndex] : undefined;
+        if (!ast || ast.isCenter) return;
+
+        const x = Number(data?.x);
+        const y = Number(data?.y);
+        const z = Number(data?.z);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+
+        const r = Math.max(1.8, Math.min(3.5, Number(data?.r) || 3.2));
+        if (carveAsteroidSphere(ast, x, y, z, r)) {
+          this.lastCarveAt.set(p.id, now);
+          const carve = { astIndex, x, y, z, r };
+          this.asteroidCarves.push(carve);
+          this.broadcast('asteroid_carve', carve);
+        }
+      }
+    );
 
     this.onMessage('capture_token', (client) => {
       const p = this.state.players.get(client.sessionId);
@@ -582,6 +624,7 @@ export class LexiconRoom extends Room {
       if (this.state.phase === 'playing') return;
       this.state.phase = 'playing';
       this.state.roundTimeRemaining = 240;
+      this.resetAsteroidCarves(true);
       this.resetPlayersForNewRound(false);
       this.spawnRoundTokens();
       this.broadcast('match_started', { seed: this.state.worldSeed });
@@ -591,6 +634,7 @@ export class LexiconRoom extends Room {
       if (!this.isHost(client)) return;
       this.state.roundTimeRemaining = 240;
       this.state.roundIndex += 1;
+      this.resetAsteroidCarves(true);
       this.spawnRoundTokens();
       this.resetPlayersForNewRound(true);
     });
@@ -636,6 +680,9 @@ export class LexiconRoom extends Room {
     p.y = sp.y;
     p.z = sp.z;
     p.yaw = sp.yaw;
+    if (this.asteroidCarves.length > 0) {
+      client.send('asteroid_carves_sync', { carves: this.asteroidCarves });
+    }
 
     if (this.roundIntermissionUntil > Date.now()) {
       p.hp = 0;
@@ -684,6 +731,7 @@ export class LexiconRoom extends Room {
     }
     this.activeQuizzes.clear();
 
+    this.state.totalCaptures = 0;
     const now = Date.now();
     this.roundIntermissionUntil = withCountdown ? now + 5000 : 0;
     let slot = 0;
@@ -692,6 +740,9 @@ export class LexiconRoom extends Room {
       p.beamActive = false;
       p.beamFocus = 0;
       p.inQuiz = false;
+      p.score = 0;
+      p.tags = 0;
+      p.captures = 0;
       p.walletTokens = 0;
       p.bankedTokens = 0;
       p.extractedWord = '';
@@ -754,6 +805,7 @@ export class LexiconRoom extends Room {
 
     this.state.roundTimeRemaining = 240;
     this.state.roundIndex += 1;
+    this.resetAsteroidCarves(true);
     this.spawnRoundTokens();
     this.resetPlayersForNewRound(true);
   }
@@ -762,6 +814,8 @@ export class LexiconRoom extends Room {
     this.state.worldSeed = seed;
     const world = generateWorldData(seed);
     this.asteroids = world.asteroids;
+    this.asteroidCarves = [];
+    this.lastCarveAt.clear();
 
     this.state.pickups.clear();
     for (const pk of world.pickups) {
