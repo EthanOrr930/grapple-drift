@@ -1,5 +1,5 @@
 export interface AsteroidTheme {
-  id: 'celestial' | 'environment' | 'household' | 'structures' | 'creatures' | 'objects';
+  id: 'drawings' | 'interface' | 'modeling' | 'sketches' | 'printing' | 'mixed';
   name: string;
   color: number;
   hex: string;
@@ -7,7 +7,7 @@ export interface AsteroidTheme {
 
 export interface LexiconWord {
   word: string;
-  theme: AsteroidTheme['id'];
+  theme: string;
   fit: number;
 }
 
@@ -49,12 +49,12 @@ export interface AvatarStyle {
 }
 
 export const ASTEROID_THEMES: AsteroidTheme[] = [
-  { id: 'celestial',   name: 'CELESTIAL',   color: 0x00e5ff, hex: '#00e5ff' },
-  { id: 'environment', name: 'ENVIRONMENT', color: 0x00e676, hex: '#00e676' },
-  { id: 'household',   name: 'HOUSEHOLD',   color: 0xffab00, hex: '#ffab00' },
-  { id: 'structures',  name: 'STRUCTURES',  color: 0xff2a85, hex: '#ff2a85' },
-  { id: 'creatures',   name: 'CREATURES',   color: 0xa855f7, hex: '#a855f7' },
-  { id: 'objects',     name: 'OBJECTS',     color: 0xc6ff00, hex: '#c6ff00' },
+  { id: 'drawings',  name: 'DRAWINGS',  color: 0x00e5ff, hex: '#00e5ff' },
+  { id: 'interface', name: 'INTERFACE', color: 0x00e676, hex: '#00e676' },
+  { id: 'modeling',  name: 'MODELING',  color: 0xffab00, hex: '#ffab00' },
+  { id: 'sketches',  name: 'SKETCHES',  color: 0xff2a85, hex: '#ff2a85' },
+  { id: 'printing',  name: '3D PRINT',  color: 0xa855f7, hex: '#a855f7' },
+  { id: 'mixed',     name: 'WILD MIX',  color: 0xc6ff00, hex: '#c6ff00' },
 ];
 
 export const THEME_BY_ID: Record<AsteroidTheme['id'], AsteroidTheme> = ASTEROID_THEMES.reduce(

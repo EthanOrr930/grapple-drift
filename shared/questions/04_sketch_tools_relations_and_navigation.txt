@@ -1,0 +1,10 @@
+What do the small green icons next to your sketch lines represent?;Sketch Relations;Dimension errors;3D Mates;Hidden layers
+What does a Construction Line (Centerline) do in a sketch?;Acts as a reference or axis without forming solid geometry;Automatically cuts the part in half;Turns the sketch Fully Defined;Locks the part to the assembly
+Which sketch relation makes two circles share the exact same center point?;Concentric;Coincident;Tangent;Equal
+Which sketch relation makes a line touch a circle smoothly at a single point?;Tangent;Perpendicular;Collinear;Midpoint
+Which sketch relation locks a sketch endpoint directly onto the Origin?;Coincident;Parallel;Horizontal;Symmetric
+Which sketch tool removes unwanted overhanging line segments?;Trim Entities;Mirror Entities;Smart Dimension;Extrude Cut
+Which sketch relation forces two lines or circles to stay the exact same size?;Equal;Tangent;Parallel;Perpendicular
+Which tool sets exact measurements like lengths, angles, and diameters in a sketch?;Smart Dimension;Trim Entities;Extrude Cut;Fillet
+What is a gray Driven Dimension in a SolidWorks sketch?;A reference dimension that updates automatically without controlling size;A broken dimension that must be deleted;A dimension locked by a global variable;A dimension only visible in 3D printing
+What happens when you roll the middle mouse scroll wheel forward or backward in SolidWorks?;It zooms in and out;It deletes your last sketch line;It switches between Front and Top views;It saves the part as a STEP file

@@ -836,6 +836,77 @@ export function generateRoundTokenSpawns(
   return spawns;
 }
 
+export function generateQuizTokenSpawns(
+  seed: number,
+  asteroids: AsteroidFieldData[],
+  perAsteroid = 4
+): TokenSpawnPoint[] {
+  const rng = mulberry32(seed + 424242);
+  const spawns: TokenSpawnPoint[] = [];
+  let seq = 0;
+
+  for (let i = 1; i < asteroids.length; i++) {
+    const ast = asteroids[i];
+    const placed: Vec3[] = [];
+    for (let k = 0; k < perAsteroid; k++) {
+      let pos: Vec3 | null = null;
+      if (ast.caveNodes.length > 0) {
+        const poolLimit = Math.max(1, Math.min(ast.caveNodes.length, Math.ceil(ast.caveNodes.length * 0.45)));
+        for (let attempt = 0; attempt < 40; attempt++) {
+          const cand = ast.caveNodes[Math.floor(rng() * poolLimit)];
+          if (placed.every((p) => Math.hypot(p.x - cand.x, p.y - cand.y, p.z - cand.z) >= 8.5)) {
+            pos = { ...cand };
+            break;
+          }
+        }
+        if (!pos) pos = { ...ast.caveNodes[Math.floor(rng() * poolLimit)] };
+        placed.push(pos);
+      } else {
+        pos = {
+          x: ast.center.x + (rng() - 0.5) * 10,
+          y: ast.center.y + ast.outerRadius + 2.0,
+          z: ast.center.z + (rng() - 0.5) * 10,
+        };
+      }
+      spawns.push({
+        id: `qtok_${seq++}_${ast.id}`,
+        word: ast.name,
+        theme: ast.id,
+        fit: 1,
+        colorHex: ast.hex,
+        pos,
+      });
+    }
+  }
+  return spawns;
+}
+
+export function pickRespawnTokenPosition(ast: AsteroidFieldData, existing: Vec3[]): Vec3 {
+  if (ast.caveNodes.length > 0) {
+    const poolLimit = Math.max(1, Math.min(ast.caveNodes.length, Math.ceil(ast.caveNodes.length * 0.5)));
+    let bestCand = ast.caveNodes[0];
+    let bestMinDist = -1;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const cand = ast.caveNodes[Math.floor(Math.random() * poolLimit)];
+      const minDist = existing.reduce(
+        (acc, p) => Math.min(acc, Math.hypot(p.x - cand.x, p.y - cand.y, p.z - cand.z)),
+        Infinity
+      );
+      if (minDist >= 9.0) return { ...cand };
+      if (minDist > bestMinDist) {
+        bestMinDist = minDist;
+        bestCand = cand;
+      }
+    }
+    return { ...bestCand };
+  }
+  return {
+    x: ast.center.x + (Math.random() - 0.5) * 10,
+    y: ast.center.y + ast.outerRadius + 2.2,
+    z: ast.center.z + (Math.random() - 0.5) * 10,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // O(1) Trilinear Scalar-Field Lookup & Normal
 // ---------------------------------------------------------------------------

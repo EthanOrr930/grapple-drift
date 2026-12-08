@@ -21,6 +21,7 @@ export interface RemotePlayerAvatar {
       weaponId: string;
       carriedWord: string;
       carriedColor: string;
+      walletTokens?: number;
       grappleActive: boolean;
       gx: number;
       gy: number;
@@ -158,20 +159,32 @@ export function createRemotePlayerAvatar(
   };
   setWeapon('pulse');
 
-  // Floating carried word crystal above backpack
-  const carriedCrystal = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.35, 0),
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: accentNum,
-      emissiveIntensity: 1.5,
-      roughness: 0.1,
-      metalness: 0.7,
-    })
-  );
-  carriedCrystal.position.set(0, 0.55, 0.25);
-  carriedCrystal.visible = false;
-  group.add(carriedCrystal);
+  // Orbiting wallet token orbs (up to 8 visible glowing crystals swirling around stacked players)
+  const walletOrbGroup = new THREE.Group();
+  const walletOrbGeo = new THREE.OctahedronGeometry(0.24, 0);
+  const walletOrbMatGold = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xffab00,
+    emissiveIntensity: 1.8,
+    roughness: 0.1,
+    metalness: 0.75,
+  });
+  const walletOrbMatCyan = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0x00e5ff,
+    emissiveIntensity: 1.7,
+    roughness: 0.1,
+    metalness: 0.75,
+  });
+  const walletOrbs: THREE.Mesh[] = [];
+  for (let i = 0; i < 8; i++) {
+    const orb = new THREE.Mesh(walletOrbGeo, i % 2 === 0 ? walletOrbMatGold : walletOrbMatCyan);
+    orb.visible = false;
+    walletOrbGroup.add(orb);
+    walletOrbs.push(orb);
+  }
+  let walletOrbitTime = Math.random() * Math.PI * 2;
+  group.add(walletOrbGroup);
 
   // Nametag
   const nameSprite = makeNameTag(name, colorHex);
@@ -315,13 +328,29 @@ export function createRemotePlayerAvatar(
 
       setWeapon(opts.weaponId);
 
-      if (opts.carriedWord) {
-        carriedCrystal.visible = true;
-        carriedCrystal.rotation.y += dt * 3.0;
-        const cNum = parseInt((opts.carriedColor || colorHex).replace('#', ''), 16) || accentNum;
-        (carriedCrystal.material as THREE.MeshStandardMaterial).emissive.setHex(cNum);
+      const visibleOrbs = Math.min(8, Math.max(0, opts.walletTokens ?? (opts.carriedWord ? 1 : 0)));
+      if (visibleOrbs > 0) {
+        walletOrbitTime += dt * 2.8;
+        const orbitRadius = isSentinel ? 4.8 : 1.05;
+        const baseY = isSentinel ? 0.6 : -0.45;
+        for (let i = 0; i < 8; i++) {
+          const orb = walletOrbs[i];
+          if (i < visibleOrbs) {
+            orb.visible = true;
+            const ang = walletOrbitTime + (i / visibleOrbs) * Math.PI * 2;
+            orb.position.set(
+              Math.cos(ang) * orbitRadius,
+              baseY + Math.sin(walletOrbitTime * 1.7 + i) * 0.18,
+              Math.sin(ang) * orbitRadius
+            );
+            orb.rotation.y += dt * 3.5;
+            orb.rotation.x += dt * 1.8;
+          } else {
+            orb.visible = false;
+          }
+        }
       } else {
-        carriedCrystal.visible = false;
+        for (let i = 0; i < 8; i++) walletOrbs[i].visible = false;
       }
 
       if (opts.grappleActive) {
@@ -353,6 +382,9 @@ export function createRemotePlayerAvatar(
       grappleMat.dispose();
       beamGeo.dispose();
       beamMat.dispose();
+      walletOrbGeo.dispose();
+      walletOrbMatGold.dispose();
+      walletOrbMatCyan.dispose();
     },
   };
 }

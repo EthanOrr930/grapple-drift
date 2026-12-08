@@ -1,0 +1,10 @@
+What are the three standard orthographic views used in engineering drawings?;Front, Top, and Right;Front, Back, and Bottom;Isometric, Top, and Left;Front, Side, and Isometric
+What is the main purpose of an orthographic multi-view drawing?;To show exact flat 2D views of a 3D object from multiple sides;To show a colorful 3D render with shadows;To slice a model for a 3D printer;To animate moving parts
+Where does the Top View go on a standard multi-view drawing?;Directly above the Front View;Directly below the Front View;To the right of the Front View;In the bottom-left corner
+What do dashed lines represent in an orthographic drawing?;Hidden edges behind a surface;Center of a circular feature;Visible outer edges;Where the part is cut in half
+On an isometric drawing, which side is used as the Front View?;The left-most face;The right-most face;The top face;The bottom face
+Which drawing view magnifies a small area of a part at a larger scale?;Detail View;Auxiliary View;Section View;Projected View
+Which drawing view slices a part open to reveal internal features?;Section View;Detail View;Crop View;Standard 3 View
+Where does the Right Side View go on a standard multi-view drawing?;To the right of the Front View;Directly above the Top View;Directly below the Front View;To the left of the Front View
+What do we call reference lines used as guides or centerlines in a drawing or sketch?;Construction lines;Visible object lines;Hidden lines;Dimension lines
+Which view shows a 3D angled picture of the whole part at once?;Isometric View;Front View;Top View;Right View

@@ -93,18 +93,25 @@ async function init() {
     isProjector: true,
   });
 
-  room.onMessage('round_captured', (d: { playerName: string; word: string; fit: number; points: number }) => {
-    showBanner(`${d.playerName.toUpperCase()} LOCKED "${d.word.toUpperCase()}" (${Math.round(d.fit * 100)}%) +${d.points}`);
-  });
+  room.onMessage(
+    'tokens_banked',
+    (d: { playerName: string; count: number; points: number; stackBonus?: number }) => {
+      const bonus = d.stackBonus && d.stackBonus > 0 ? ` (+${d.stackBonus} STACK BONUS)` : '';
+      showBanner(`${d.playerName.toUpperCase()} SEALED ${d.count} TOKEN${d.count > 1 ? 'S' : ''}! +${d.points}${bonus}`);
+    }
+  );
+
+  room.onMessage(
+    'tokens_stolen',
+    (d: { attackerName: string; targetName: string; count: number }) => {
+      showBanner(`${d.attackerName.toUpperCase()} SWIPED ${d.count} TOKEN${d.count > 1 ? 'S' : ''} FROM ${d.targetName.toUpperCase()}!`);
+    }
+  );
 
   room.onMessage(
     'round_complete',
-    (d: { winnerName: string; winnerWord: string; winnerFit: number; bestWord: string; bestFit?: number }) => {
-      showBanner(
-        `ROUND WINNER: ${d.winnerName.toUpperCase()} ("${d.winnerWord.toUpperCase()}" ${Math.round(
-          d.winnerFit * 100
-        )}%) · BEST: ${d.bestWord.toUpperCase()} (${Math.round((d.bestFit ?? 0.96) * 100)}%)`
-      );
+    (d: { winnerName: string; winnerScore?: number }) => {
+      showBanner(`MATCH WINNER: ${d.winnerName.toUpperCase()} (${d.winnerScore ?? 0} PTS)`);
     }
   );
 
@@ -112,12 +119,12 @@ async function init() {
     rebuildArena(state.worldSeed);
 
     const phraseEl = document.getElementById('proj-phrase')!;
-    phraseEl.innerHTML =
+    phraseEl.textContent =
       state.phase === 'lobby'
         ? 'LOBBY — WAITING FOR VIP HOST TO START MATCH'
-        : state.phrase.replace('____', '<span class="blank">____</span>');
+        : 'TOKEN HEIST · STACK & BANK AT CENTRAL ATRIUM';
 
-    const playersArr: Array<{ name: string; colorHex: string; carriedWord: string; score: number }> = [];
+    const playersArr: Array<{ name: string; colorHex: string; walletTokens: number; score: number }> = [];
     const activeIds = new Set<string>();
     const nowProj = Date.now();
     state.players.forEach((p, id) => {
@@ -125,7 +132,7 @@ async function init() {
       playersArr.push({
         name: p.name,
         colorHex: p.colorHex,
-        carriedWord: p.carriedWord,
+        walletTokens: p.walletTokens,
         score: p.score,
       });
 
@@ -140,6 +147,7 @@ async function init() {
       av.updateFromState(0.05, {
         x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed,
         weaponId: p.weaponId, carriedWord: p.carriedWord, carriedColor: p.carriedColor,
+        walletTokens: p.walletTokens,
         grappleActive: alive && !p.spectating && p.grappleActive, gx: p.gx, gy: p.gy, gz: p.gz,
         name: p.name, colorHex: p.colorHex, spectating: alive && p.spectating,
         beamActive: alive && p.beamActive, beamFocus: p.beamFocus,
@@ -157,18 +165,18 @@ async function init() {
     playersArr.sort((a, b) => b.score - a.score);
     document.getElementById('proj-standings')!.innerHTML =
       playersArr.length === 0
-        ? '<div class="mono" style="color:#94a3b8;font-size:12px;">Waiting for students...</div>'
+        ? '<div class="mono" style="color:#94a3b8;font-size:12px;">Waiting for drifters...</div>'
         : playersArr
             .map(
               (p) =>
                 `<div class="row"><span style="color:${p.colorHex};font-weight:700;">${p.name}</span><span class="mono">${
-                  p.carriedWord ? `[${p.carriedWord.toUpperCase()}] ` : ''
+                  p.walletTokens > 0 ? `[${p.walletTokens}T] ` : ''
                 }${p.score}</span></div>`
             )
             .join('');
 
-    const mins = Math.floor((state.roundTimeRemaining ?? 300) / 60);
-    const secs = Math.floor((state.roundTimeRemaining ?? 300) % 60);
+    const mins = Math.floor((state.roundTimeRemaining ?? 240) / 60);
+    const secs = Math.floor((state.roundTimeRemaining ?? 240) % 60);
     const timeStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     document.getElementById('proj-meta')!.textContent =
       `PHASE ${state.phase.toUpperCase()} · TIME ${timeStr} · SEED ${state.worldSeed} · ${playersArr.length} PLAYERS`;

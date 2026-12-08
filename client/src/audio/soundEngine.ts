@@ -143,6 +143,41 @@ class SoundEngine {
     this.playTone(170, 55, 0.24, 'sawtooth', 0.45);
     this.playNoise(0.18, 600, 0.32);
   }
+
+  quizStart() {
+    this.init();
+    [392, 523.25, 659.25].forEach((f, i) => {
+      this.playTone(f, f * 1.04, 0.12, 'triangle', 0.28, i * 0.055);
+    });
+  }
+
+  quizCorrect() {
+    this.init();
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+      this.playTone(f, f * 1.02, 0.14, 'triangle', 0.34, i * 0.05);
+    });
+  }
+
+  quizWrong() {
+    this.init();
+    this.playTone(230, 145, 0.18, 'sawtooth', 0.34);
+    this.playTone(170, 95, 0.24, 'sawtooth', 0.32, 0.1);
+  }
+
+  tokenZip(stepIdx = 0) {
+    this.init();
+    const base = 580 + Math.min(8, stepIdx) * 75;
+    this.playTone(base, base * 1.45, 0.09, 'sine', 0.22);
+  }
+
+  bankTokens(count: number) {
+    this.init();
+    const steps = Math.min(6, Math.max(3, count + 2));
+    for (let i = 0; i < steps; i++) {
+      const f = 440 * Math.pow(1.18, i);
+      this.playTone(f, f * 1.03, 0.2, 'triangle', 0.34, i * 0.055);
+    }
+  }
 }
 
 export const AudioFX = new SoundEngine();

@@ -9,16 +9,18 @@ import {
 } from '../../shared/schema/LexiconState.js';
 import {
   AVATAR_STYLES,
-  EDUCATION_POOL,
   WEAPONS,
   WeaponId,
 } from '../../shared/lexiconData.js';
 import {
   generateWorldData,
-  generateRoundTokenSpawns,
+  generateQuizTokenSpawns,
+  pickRespawnTokenPosition,
   sampleWorldField,
   AsteroidFieldData,
+  Vec3,
 } from '../../shared/worldGen.js';
+import { drawQuestionForPlayer, clearPlayerQuizDecks } from '../quizBank.js';
 
 interface JoinOptions {
   name?: string;
@@ -27,19 +29,27 @@ interface JoinOptions {
   isProjector?: boolean;
 }
 
+interface ActiveQuiz {
+  tokenId: string;
+  astIndex: number;
+  prompt: string;
+  categoryLabel: string;
+  choices: string[];
+  correctIndex: number;
+  correctAnswer: string;
+  expiresAt: number;
+}
+
 export class LexiconRoom extends Room {
   state = new LexiconRoomState();
   maxClients = 32;
   private asteroids: AsteroidFieldData[] = [];
-  private droppedSeq = 0;
-  private phraseDeck: number[] = [];
-  private carriedOrigin = new Map<string, { x: number; y: number; z: number }>();
-  private c4Seq = 0;
-  private lastC4Throw = new Map<string, number>();
   private projectorClients = new Set<string>();
-  private pendingSpawnMode = new Map<string, 'asteroid' | 'atrium'>();
+  private pendingSpawnMode = new Map<string, 'atrium'>();
   private roundIntermissionUntil = 0;
-  private allLockedTriggered = false;
+  private activeQuizzes = new Map<string, ActiveQuiz>();
+  private tokenSeq = 0;
+  private pendingTokenRespawns: Array<{ astIndex: number; spawnAt: number }> = [];
 
   private isHost(client: Client): boolean {
     return (
@@ -58,71 +68,14 @@ export class LexiconRoom extends Room {
     const x = Math.cos(ang) * 14;
     const y = -9.5;
     const z = Math.sin(ang) * 14;
-    return { x, y, z, yaw: Math.atan2(x, z), label: 'CENTRAL ATRIUM' };
+    return { x, y, z, yaw: Math.atan2(x, z), label: 'MAIN ASTEROID (ATRIUM)' };
   }
 
-  private pickRandomOuterAsteroidSpawn(): { x: number; y: number; z: number; yaw: number; label: string } {
-    const outer = this.asteroids.slice(1);
-    if (outer.length === 0) {
-      return this.getAtriumSpawn(Math.floor(Math.random() * 6));
-    }
-    const ast = outer[Math.floor(Math.random() * outer.length)];
-    const baseAng = Math.atan2(-ast.center.z, -ast.center.x);
-    const ang = baseAng + (Math.random() - 0.5) * 1.8;
-    const dist = ast.outerRadius + 5.5;
-    let x = ast.center.x + Math.cos(ang) * dist;
-    let y = ast.center.y + 4.5 + (Math.random() - 0.5) * 6.0;
-    let z = ast.center.z + Math.sin(ang) * dist;
-    const outLen = Math.hypot(x - ast.center.x, y - ast.center.y, z - ast.center.z) || 1;
-    const ox = (x - ast.center.x) / outLen;
-    const oy = (y - ast.center.y) / outLen;
-    const oz = (z - ast.center.z) / outLen;
-    for (let step = 0; step < 6; step++) {
-      if (sampleWorldField(this.asteroids, x, y, z).val < -0.6) break;
-      x += ox * 2.5;
-      y += oy * 2.5;
-      z += oz * 2.5;
-    }
-    return { x, y, z, yaw: Math.atan2(x, z), label: ast.name };
-  }
-
-  private killPlayerToRespawn(target: PlayerState, reason: string, dropAtPos: boolean) {
-    if (target.carriedWord) {
-      const orig = this.carriedOrigin.get(target.id) || { x: target.x, y: target.y + 0.5, z: target.z };
-      if (dropAtPos) {
-        this.spawnDroppedToken(
-          target.carriedWord,
-          target.carriedTheme,
-          target.carriedFit,
-          target.carriedColor,
-          target.x,
-          target.y + 0.5,
-          target.z,
-          orig.x,
-          orig.y,
-          orig.z,
-          true
-        );
-      } else {
-        this.spawnDroppedToken(
-          target.carriedWord,
-          target.carriedTheme,
-          target.carriedFit,
-          target.carriedColor,
-          orig.x,
-          orig.y,
-          orig.z,
-          orig.x,
-          orig.y,
-          orig.z,
-          false
-        );
-      }
-      this.carriedOrigin.delete(target.id);
-      target.carriedWord = '';
-      target.carriedTheme = '';
-      target.carriedFit = 0;
-      target.carriedColor = '';
+  private killPlayerToRespawn(target: PlayerState, reason: string) {
+    const targetClient = this.clients.find((c) => c.sessionId === target.id);
+    if (this.activeQuizzes.delete(target.id)) {
+      target.inQuiz = false;
+      targetClient?.send('quiz_cancel', {});
     }
 
     target.spectating = false;
@@ -135,28 +88,107 @@ export class LexiconRoom extends Room {
     target.hp = 0;
     target.grappleActive = false;
     target.respawnUntil = Date.now() + 5000;
-    this.pendingSpawnMode.set(target.id, 'asteroid');
+    this.pendingSpawnMode.set(target.id, 'atrium');
 
-    const targetClient = this.clients.find((c) => c.sessionId === target.id);
     if (targetClient) {
       targetClient.send('player_respawn', {
         reason,
         respawnSeconds: 5,
-        spawnTarget: 'RANDOM ASTEROID',
+        spawnTarget: 'MAIN ASTEROID (ATRIUM)',
         isRoundEnd: false,
       });
     }
   }
 
-  private drawNextRoundIndex(): number {
-    if (this.phraseDeck.length === 0) {
-      this.phraseDeck = Array.from({ length: EDUCATION_POOL.length }, (_, i) => i);
-      for (let i = this.phraseDeck.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [this.phraseDeck[i], this.phraseDeck[j]] = [this.phraseDeck[j], this.phraseDeck[i]];
+  private transferWalletOnKill(attacker: PlayerState, target: PlayerState) {
+    const stolen = target.walletTokens;
+    if (stolen <= 0) return;
+    attacker.walletTokens += stolen;
+    target.walletTokens = 0;
+    this.broadcast('tokens_stolen', {
+      fromId: target.id,
+      toId: attacker.id,
+      fromX: target.x,
+      fromY: target.y + 0.5,
+      fromZ: target.z,
+      count: stolen,
+      attackerName: attacker.name,
+      targetName: target.name,
+      colorHex: target.colorHex,
+    });
+  }
+
+  private resolveQuiz(clientId: string, chosenIndex: number, timedOut: boolean) {
+    const quiz = this.activeQuizzes.get(clientId);
+    if (!quiz) return;
+    this.activeQuizzes.delete(clientId);
+
+    const p = this.state.players.get(clientId);
+    if (!p) return;
+    p.inQuiz = false;
+
+    const client = this.clients.find((c) => c.sessionId === clientId);
+    const now = Date.now();
+    const correct =
+      !timedOut &&
+      !this.isDead(p, now) &&
+      now <= quiz.expiresAt + 600 &&
+      chosenIndex === quiz.correctIndex;
+
+    const tok = this.state.tokens.get(quiz.tokenId);
+    if (correct) {
+      if (tok) {
+        const claimX = tok.x;
+        const claimY = tok.y;
+        const claimZ = tok.z;
+        const claimedWord = tok.word;
+        const claimedTheme = tok.theme;
+        const claimedColor = tok.colorHex;
+
+        this.state.tokens.delete(tok.id);
+        this.pendingTokenRespawns.push({
+          astIndex: quiz.astIndex,
+          spawnAt: now + 7000 + Math.random() * 5000,
+        });
+
+        this.broadcast('token_claimed', {
+          playerId: clientId,
+          playerName: p.name,
+          word: claimedWord,
+          theme: claimedTheme,
+          colorHex: claimedColor,
+          x: claimX,
+          y: claimY,
+          z: claimZ,
+        });
       }
+
+      p.walletTokens += 1;
+      client?.send('quiz_result', {
+        correct: true,
+        timedOut: false,
+        chosenIndex,
+        correctIndex: quiz.correctIndex,
+        correctAnswer: quiz.correctAnswer,
+        walletTokens: p.walletTokens,
+      });
+    } else {
+      if (tok) {
+        const locked = tok.lockedOutIds ? tok.lockedOutIds.split(',') : [];
+        if (!locked.includes(clientId)) {
+          locked.push(clientId);
+          tok.lockedOutIds = locked.join(',');
+        }
+      }
+      client?.send('quiz_result', {
+        correct: false,
+        timedOut,
+        chosenIndex,
+        correctIndex: quiz.correctIndex,
+        correctAnswer: quiz.correctAnswer,
+        walletTokens: p.walletTokens,
+      });
     }
-    return this.phraseDeck.pop()!;
   }
 
   private pickAvailableAvatar(preferred: number, excludeId?: string): number {
@@ -176,13 +208,13 @@ export class LexiconRoom extends Room {
 
   onCreate(options: { seed?: number }) {
     this.state.phase = 'lobby';
-    this.state.roundTimeRemaining = 180;
+    this.state.roundTimeRemaining = 240;
     this.state.worldSeed = typeof options?.seed === 'number' ? options.seed : 4072;
-    this.state.roundIndex = this.drawNextRoundIndex();
+    this.state.roundIndex = 0;
 
     this.rebuildWorld(this.state.worldSeed);
 
-    // 10Hz authoritative maintenance loop (drones, weapon timers, invuln/respawns)
+    // 10Hz authoritative maintenance loop (drones, token respawns, quiz timeouts, player respawns)
     this.setSimulationInterval((dtMs) => this.onTick(dtMs), 100);
 
     this.onMessage('move', (client, data) => {
@@ -194,7 +226,7 @@ export class LexiconRoom extends Room {
       p.yaw = Number(data.yaw) || 0;
       p.pitch = Number(data.pitch) || 0;
       p.speed = Number(data.speed) || 0;
-      p.grappleActive = Boolean(data.grappleActive);
+      p.grappleActive = p.inQuiz ? false : Boolean(data.grappleActive);
       p.gx = Number(data.gx) || 0;
       p.gy = Number(data.gy) || 0;
       p.gz = Number(data.gz) || 0;
@@ -221,61 +253,51 @@ export class LexiconRoom extends Room {
     this.onMessage('damage_token', (client, data: { tokenId: string; dmg?: number }) => {
       const p = this.state.players.get(client.sessionId);
       const tok = data?.tokenId ? this.state.tokens.get(data.tokenId) : undefined;
-      if (!p || p.spectating || !tok || this.isDead(p)) return;
+      if (!p || p.spectating || !tok || this.isDead(p) || p.inQuiz) return;
+
+      const locked = tok.lockedOutIds ? tok.lockedOutIds.split(',') : [];
+      if (locked.includes(p.id)) {
+        client.send('token_locked_out', { tokenId: tok.id });
+        return;
+      }
 
       const dmg = Math.max(1, Math.min(5, Number(data.dmg) || 1));
       tok.hp = Math.max(0, tok.hp - dmg);
 
       if (tok.hp <= 0) {
-        const claimedWord = tok.word;
-        const claimedTheme = tok.theme;
-        const claimedFit = tok.fit;
-        const claimedColor = tok.colorHex;
-        const claimX = tok.x;
-        const claimY = tok.y;
-        const claimZ = tok.z;
-        const origX = tok.origX || tok.x;
-        const origY = tok.origY || tok.y;
-        const origZ = tok.origZ || tok.z;
+        tok.hp = tok.maxHp;
+        const foundIdx = this.asteroids.findIndex((a) => a.id === tok.theme);
+        const astIndex = foundIdx >= 1 ? foundIdx : 1;
+        const q = drawQuestionForPlayer(p.id, tok.theme);
+        const durationMs = 15000;
+        const expiresAt = Date.now() + durationMs;
 
-        this.state.tokens.delete(tok.id);
+        this.activeQuizzes.set(p.id, {
+          tokenId: tok.id,
+          astIndex,
+          prompt: q.prompt,
+          categoryLabel: q.categoryLabel,
+          choices: q.choices,
+          correctIndex: q.correctIndex,
+          correctAnswer: q.correctAnswer,
+          expiresAt,
+        });
+        p.inQuiz = true;
+        p.grappleActive = false;
 
-        // If player already holds a word, drop it cleanly where they stand
-        if (p.carriedWord) {
-          const prevOrig = this.carriedOrigin.get(p.id) || { x: p.x, y: p.y - 0.3, z: p.z };
-          this.spawnDroppedToken(p.carriedWord, p.carriedTheme, p.carriedFit, p.carriedColor, p.x, p.y - 0.3, p.z, prevOrig.x, prevOrig.y, prevOrig.z);
-        }
-
-        this.carriedOrigin.set(p.id, { x: origX, y: origY, z: origZ });
-        p.carriedWord = claimedWord;
-        p.carriedTheme = claimedTheme;
-        p.carriedFit = claimedFit;
-        p.carriedColor = claimedColor;
-
-        this.broadcast('token_claimed', {
-          playerId: client.sessionId,
-          playerName: p.name,
-          word: claimedWord,
-          theme: claimedTheme,
-          colorHex: claimedColor,
-          x: claimX,
-          y: claimY,
-          z: claimZ,
+        client.send('quiz_start', {
+          tokenId: tok.id,
+          category: q.categoryLabel,
+          colorHex: tok.colorHex,
+          prompt: q.prompt,
+          choices: q.choices,
+          durationMs,
         });
       }
     });
 
-    this.onMessage('drop_token', (client, data?: { x?: number; y?: number; z?: number }) => {
-      const p = this.state.players.get(client.sessionId);
-      if (!p || !p.carriedWord || this.isDead(p)) return;
-      const dx = typeof data?.x === 'number' ? data.x : p.x;
-      const dy = typeof data?.y === 'number' ? data.y : p.y;
-      const dz = typeof data?.z === 'number' ? data.z : p.z;
-      this.spawnDroppedToken(p.carriedWord, p.carriedTheme, p.carriedFit, p.carriedColor, dx, dy, dz);
-      p.carriedWord = '';
-      p.carriedTheme = '';
-      p.carriedFit = 0;
-      p.carriedColor = '';
+    this.onMessage('quiz_answer', (client, data: { choiceIndex: number }) => {
+      this.resolveQuiz(client.sessionId, Number(data?.choiceIndex), false);
     });
 
     this.onMessage(
@@ -321,12 +343,12 @@ export class LexiconRoom extends Room {
           attacker.score += 150;
           attacker.tags += 1;
 
+          this.transferWalletOnKill(attacker, target);
           this.killPlayerToRespawn(
             target,
             wasSentinel
               ? `SENTINEL DOWNED BY ${attacker.name.toUpperCase()}`
-              : `TAGGED BY ${attacker.name.toUpperCase()}`,
-            true
+              : `TAGGED BY ${attacker.name.toUpperCase()}`
           );
 
           this.broadcast('tag_feed', {
@@ -342,7 +364,7 @@ export class LexiconRoom extends Room {
     this.onMessage('claim_pickup', (client, data: { pickupId: string }) => {
       const p = this.state.players.get(client.sessionId);
       const pk = data?.pickupId ? this.state.pickups.get(data.pickupId) : undefined;
-      if (!p || p.spectating || !pk || this.isDead(p)) return;
+      if (!p || p.spectating || !pk || this.isDead(p) || p.inQuiz) return;
 
       const now = Date.now();
       if (now < pk.cooldownUntil) return;
@@ -394,7 +416,7 @@ export class LexiconRoom extends Room {
 
     this.onMessage('switch_weapon', (client, data: { weaponId: string }) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || p.spectating || !data?.weaponId || this.isDead(p)) return;
+      if (!p || p.spectating || !data?.weaponId || this.isDead(p) || p.inQuiz) return;
       if (data.weaponId === 'pulse' || data.weaponId === p.specialWeaponId) {
         p.weaponId = data.weaponId;
       }
@@ -403,7 +425,12 @@ export class LexiconRoom extends Room {
     this.onMessage('void_death', (client) => {
       const p = this.state.players.get(client.sessionId);
       if (!p || this.isDead(p)) return;
-      this.killPlayerToRespawn(p, 'VOID DRIFT — TOKEN RETURNED TO SPAWN', false);
+      const hadTokens = p.walletTokens > 0;
+      p.walletTokens = 0;
+      this.killPlayerToRespawn(
+        p,
+        hadTokens ? 'VOID DRIFT — UNBANKED TOKENS LOST' : 'VOID DRIFT — RETURNING TO ATRIUM'
+      );
     });
 
     this.onMessage('beam_state', (client, data: { active: boolean; focus: number; ex: number; ey: number; ez: number }) => {
@@ -451,12 +478,12 @@ export class LexiconRoom extends Room {
         p.score += 150;
         p.tags += 1;
 
+        this.transferWalletOnKill(p, target);
         this.killPlayerToRespawn(
           target,
           wasSentinel
             ? `PRISM VAPORIZED BY SENTINEL ${p.name.toUpperCase()}`
-            : `PRISM BEAMED BY SENTINEL ${p.name.toUpperCase()}`,
-          true
+            : `PRISM BEAMED BY SENTINEL ${p.name.toUpperCase()}`
         );
 
         this.broadcast('tag_feed', {
@@ -486,72 +513,33 @@ export class LexiconRoom extends Room {
 
     this.onMessage('capture_token', (client) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || p.spectating || !p.carriedWord || this.isDead(p)) return;
+      if (!p || p.spectating || p.walletTokens <= 0 || this.isDead(p) || p.inQuiz) return;
 
       // Verify proximity to Atrium Capture Ring (center 0, -10.5, 0)
       const distXZ = Math.hypot(p.x, p.z);
       if (distXZ > 9.5 || Math.abs(p.y + 10.5) > 6.5) return;
 
-      const round = EDUCATION_POOL[this.state.roundIndex % EDUCATION_POOL.length];
-      const sorted = [...round.words].sort((a, b) => b.fit - a.fit);
-      const best = sorted[0];
-
-      const fit = p.carriedFit;
-      const word = p.carriedWord;
-      const isOptimal = fit >= best.fit - 0.05;
-
-      let points = 25;
-      let upgraded = false;
-      let keptPrevious = false;
-      if (!p.extractedWord) {
-        points = Math.round(fit * 500) + (isOptimal ? 250 : 100);
-        p.extractedWord = word;
-        p.extractedFit = fit;
-      } else if (fit > p.extractedFit) {
-        points = Math.max(50, Math.round((fit - p.extractedFit) * 600) + (isOptimal ? 200 : 50));
-        p.extractedWord = word;
-        p.extractedFit = fit;
-        upgraded = true;
-      } else {
-        keptPrevious = true;
-      }
+      const count = p.walletTokens;
+      const stackBonus = count > 1 ? Math.round(((count - 1) * count) / 2) * 25 : 0;
+      const points = count * 100 + stackBonus;
 
       p.score += points;
-      p.captures += 1;
-      this.state.totalCaptures += 1;
+      p.bankedTokens += count;
+      p.captures += count;
+      this.state.totalCaptures += count;
+      p.walletTokens = 0;
 
-      this.carriedOrigin.delete(p.id);
-      p.carriedWord = '';
-      p.carriedTheme = '';
-      p.carriedFit = 0;
-      p.carriedColor = '';
+      this.state.lastBanner = `${p.name} sealed ${count} token${count > 1 ? 's' : ''}! +${points}`;
 
-      const activePlayers = this.getActivePlayers();
-      const lockedCount = activePlayers.filter((pl) => Boolean(pl.extractedWord)).length;
-
-      this.state.lastBanner = keptPrevious
-        ? `${p.name} kept best "${p.extractedWord.toUpperCase()}" (${Math.round(p.extractedFit * 100)}%)`
-        : `${p.name} locked "${word.toUpperCase()}" (${lockedCount}/${activePlayers.length})`;
-
-      this.broadcast('round_captured', {
-        playerId: client.sessionId,
+      this.broadcast('tokens_banked', {
+        playerId: p.id,
         playerName: p.name,
-        word,
-        fit,
-        bestLockedWord: p.extractedWord,
-        bestLockedFit: p.extractedFit,
-        bestWord: best.word,
-        bestFit: best.fit,
-        phrase: round.phrase,
+        count,
         points,
-        isOptimal,
-        upgraded,
-        keptPrevious,
-        extractedCount: lockedCount,
-        totalPlayers: activePlayers.length,
+        stackBonus,
+        totalBanked: p.bankedTokens,
+        colorHex: p.colorHex,
       });
-
-      this.checkRoundComplete();
     });
 
     this.onMessage('new_seed', (client, data?: { seed?: number }) => {
@@ -582,9 +570,7 @@ export class LexiconRoom extends Room {
       if (!this.isHost(client)) return;
       if (this.state.phase === 'playing') return;
       this.state.phase = 'playing';
-      this.allLockedTriggered = false;
-      this.state.roundTimeRemaining = 180;
-      this.state.roundIndex = this.drawNextRoundIndex();
+      this.state.roundTimeRemaining = 240;
       this.resetPlayersForNewRound(false);
       this.spawnRoundTokens();
       this.broadcast('match_started', { seed: this.state.worldSeed });
@@ -592,9 +578,8 @@ export class LexiconRoom extends Room {
 
     this.onMessage('next_round', (client) => {
       if (!this.isHost(client)) return;
-      this.allLockedTriggered = false;
-      this.state.roundTimeRemaining = 180;
-      this.state.roundIndex = this.drawNextRoundIndex();
+      this.state.roundTimeRemaining = 240;
+      this.state.roundIndex += 1;
       this.spawnRoundTokens();
       this.resetPlayersForNewRound(true);
     });
@@ -605,6 +590,8 @@ export class LexiconRoom extends Room {
         p.score = 0;
         p.captures = 0;
         p.tags = 0;
+        p.bankedTokens = 0;
+        p.walletTokens = 0;
       });
       this.state.totalCaptures = 0;
     });
@@ -653,13 +640,10 @@ export class LexiconRoom extends Room {
       return;
     }
 
-    const p = this.state.players.get(client.sessionId);
-    if (p && p.carriedWord) {
-      this.spawnDroppedToken(p.carriedWord, p.carriedTheme, p.carriedFit, p.carriedColor, p.x, p.y, p.z);
-    }
+    this.activeQuizzes.delete(client.sessionId);
+    clearPlayerQuizDecks(client.sessionId);
     this.state.players.delete(client.sessionId);
     this.pendingSpawnMode.delete(client.sessionId);
-    this.carriedOrigin.delete(client.sessionId);
 
     const active = this.getActivePlayers();
     if (this.state.hostId === client.sessionId) {
@@ -667,11 +651,9 @@ export class LexiconRoom extends Room {
     }
     if (active.length === 0) {
       this.state.phase = 'lobby';
-      this.state.roundTimeRemaining = 180;
-      this.allLockedTriggered = false;
+      this.state.roundTimeRemaining = 240;
       this.roundIntermissionUntil = 0;
-    } else if (this.state.phase === 'playing') {
-      this.checkRoundComplete();
+      this.activeQuizzes.clear();
     }
   }
 
@@ -685,7 +667,12 @@ export class LexiconRoom extends Room {
 
   private resetPlayersForNewRound(withCountdown = false) {
     this.state.c4s.clear();
-    this.carriedOrigin.clear();
+    for (const qId of this.activeQuizzes.keys()) {
+      const qc = this.clients.find((c) => c.sessionId === qId);
+      qc?.send('quiz_cancel', {});
+    }
+    this.activeQuizzes.clear();
+
     const now = Date.now();
     this.roundIntermissionUntil = withCountdown ? now + 5000 : 0;
     let slot = 0;
@@ -693,6 +680,9 @@ export class LexiconRoom extends Room {
       p.spectating = false;
       p.beamActive = false;
       p.beamFocus = 0;
+      p.inQuiz = false;
+      p.walletTokens = 0;
+      p.bankedTokens = 0;
       p.extractedWord = '';
       p.extractedFit = 0;
       p.carriedWord = '';
@@ -716,9 +706,9 @@ export class LexiconRoom extends Room {
         const targetClient = this.clients.find((c) => c.sessionId === p.id);
         if (targetClient) {
           targetClient.send('player_respawn', {
-            reason: 'ROUND COMPLETE — NEXT PHRASE',
+            reason: 'MATCH COMPLETE — NEXT ROUND',
             respawnSeconds: 5,
-            spawnTarget: 'MAIN LOBBY (CENTRAL ATRIUM)',
+            spawnTarget: 'MAIN ASTEROID (ATRIUM)',
             isRoundEnd: true,
           });
         }
@@ -730,60 +720,29 @@ export class LexiconRoom extends Room {
     });
   }
 
-  private checkRoundComplete() {
-    const active = this.getActivePlayers();
-    if (active.length === 0) return;
-    if (this.state.tokens.size === 0 && active.every((p) => !p.carriedWord)) {
-      this.finishRound(false);
-      return;
-    }
-    if (!this.allLockedTriggered && active.every((p) => Boolean(p.extractedWord))) {
-      this.allLockedTriggered = true;
-      if (this.state.roundTimeRemaining > 35) {
-        this.state.roundTimeRemaining = 35;
-        this.broadcast('final_countdown', { seconds: 35 });
-      }
-    }
-  }
-
   private finishRound(timedOut: boolean) {
     const active = this.getActivePlayers();
     if (active.length === 0) return;
 
-    const round = EDUCATION_POOL[this.state.roundIndex % EDUCATION_POOL.length];
-    const sortedWords = [...round.words].sort((a, b) => b.fit - a.fit);
-    const best = sortedWords[0];
-
-    const extracted = active.filter((p) => p.extractedWord);
-    const ranked = [...(extracted.length > 0 ? extracted : active)].sort((a, b) => b.extractedFit - a.extractedFit);
-    const topFit = ranked[0].extractedFit;
-    if (extracted.length > 0) {
-      ranked.forEach((p) => {
-        if (p.extractedFit >= topFit - 0.001) {
-          p.score += 200;
-        }
-      });
-    }
+    const ranked = [...active].sort(
+      (a, b) => b.score - a.score || b.bankedTokens - a.bankedTokens
+    );
 
     this.broadcast('round_complete', {
-      winnerName: extracted.length > 0 ? ranked[0].name : 'NO ONE',
-      winnerWord: extracted.length > 0 ? ranked[0].extractedWord : 'TIME EXPIRED',
-      winnerFit: extracted.length > 0 ? ranked[0].extractedFit : 0,
-      bestWord: best.word,
-      bestFit: best.fit,
-      phrase: round.phrase,
+      winnerName: ranked[0].name,
+      winnerScore: ranked[0].score,
       timedOut,
       entries: ranked.map((p) => ({
         name: p.name,
         colorHex: p.colorHex,
-        word: p.extractedWord || '—',
-        fit: p.extractedFit,
+        banked: p.bankedTokens,
+        tags: p.tags,
+        score: p.score,
       })),
     });
 
-    this.allLockedTriggered = false;
-    this.state.roundTimeRemaining = 180;
-    this.state.roundIndex = this.drawNextRoundIndex();
+    this.state.roundTimeRemaining = 240;
+    this.state.roundIndex += 1;
     this.spawnRoundTokens();
     this.resetPlayersForNewRound(true);
   }
@@ -821,20 +780,28 @@ export class LexiconRoom extends Room {
       this.state.drones.set(s.id, s);
     }
 
-    // Clear any carried/extracted tokens on seed change so players start fresh in new map
-    this.allLockedTriggered = false;
+    this.pendingTokenRespawns = [];
     this.resetPlayersForNewRound(false);
-
     this.spawnRoundTokens();
   }
 
   private spawnRoundTokens() {
     this.state.tokens.clear();
-    const round = EDUCATION_POOL[this.state.roundIndex % EDUCATION_POOL.length];
-    this.state.roundId = round.id;
-    this.state.phrase = round.phrase;
+    this.pendingTokenRespawns = [];
+    for (const qId of this.activeQuizzes.keys()) {
+      const qc = this.clients.find((c) => c.sessionId === qId);
+      qc?.send('quiz_cancel', {});
+    }
+    this.activeQuizzes.clear();
 
-    const spawns = generateRoundTokenSpawns(this.state.worldSeed, this.state.roundIndex, this.asteroids);
+    this.state.roundId = 'quiz_rush';
+    this.state.phrase = 'TOKEN HEIST · SHOOT CRYSTALS · BANK AT ATRIUM';
+
+    const spawns = generateQuizTokenSpawns(
+      this.state.worldSeed + this.state.roundIndex * 101,
+      this.asteroids,
+      4
+    );
     for (const sp of spawns) {
       const tok = new TokenState();
       tok.id = sp.id;
@@ -851,54 +818,32 @@ export class LexiconRoom extends Room {
       tok.hp = 3;
       tok.maxHp = 3;
       tok.isDropped = false;
+      tok.lockedOutIds = '';
       this.state.tokens.set(tok.id, tok);
     }
-  }
-
-  private spawnDroppedToken(
-    word: string,
-    theme: string,
-    fit: number,
-    colorHex: string,
-    x: number,
-    y: number,
-    z: number,
-    origX?: number,
-    origY?: number,
-    origZ?: number,
-    isDropped = true
-  ) {
-    const tok = new TokenState();
-    tok.id = `drop_${++this.droppedSeq}_${word}`;
-    tok.word = word;
-    tok.theme = theme;
-    tok.fit = fit;
-    tok.colorHex = colorHex || '#00e5ff';
-    tok.x = x;
-    tok.y = y;
-    tok.z = z;
-    tok.origX = origX ?? x;
-    tok.origY = origY ?? y;
-    tok.origZ = origZ ?? z;
-    tok.hp = 3;
-    tok.maxHp = 3;
-    tok.isDropped = isDropped;
-    this.state.tokens.set(tok.id, tok);
   }
 
   private onTick(dtMs: number) {
     const dt = dtMs / 1000;
     const now = Date.now();
 
+    // Enforce 15s quiz timers authoritatively
+    for (const [clientId, quiz] of Array.from(this.activeQuizzes.entries())) {
+      if (now > quiz.expiresAt + 400) {
+        this.resolveQuiz(clientId, -1, true);
+      }
+    }
+
+    // Resolve player respawns back in Main Asteroid (Central Atrium)
     let atriumSlot = 0;
     this.state.players.forEach((p: PlayerState) => {
       if (p.respawnUntil > 0 && now >= p.respawnUntil) {
-        const mode = this.pendingSpawnMode.get(p.id) || 'asteroid';
         this.pendingSpawnMode.delete(p.id);
-        const sp = mode === 'atrium' ? this.getAtriumSpawn(atriumSlot++) : this.pickRandomOuterAsteroidSpawn();
+        const sp = this.getAtriumSpawn(atriumSlot++);
         p.spectating = false;
         p.beamActive = false;
         p.beamFocus = 0;
+        p.inQuiz = false;
         p.maxHp = 6;
         p.hp = 6;
         p.respawnUntil = 0;
@@ -920,6 +865,38 @@ export class LexiconRoom extends Room {
         }
       }
     });
+
+    // Respawn claimed tokens cleanly inside asteroid caves
+    for (let i = this.pendingTokenRespawns.length - 1; i >= 0; i--) {
+      const item = this.pendingTokenRespawns[i];
+      if (item.spawnAt <= now) {
+        this.pendingTokenRespawns.splice(i, 1);
+        const ast = this.asteroids[item.astIndex];
+        if (!ast || ast.isCenter) continue;
+        const existing: Vec3[] = [];
+        this.state.tokens.forEach((t: TokenState) => {
+          if (t.theme === ast.id) existing.push({ x: t.x, y: t.y, z: t.z });
+        });
+        const pos = pickRespawnTokenPosition(ast, existing);
+        const tok = new TokenState();
+        tok.id = `qtok_r_${++this.tokenSeq}_${ast.id}`;
+        tok.word = ast.name;
+        tok.theme = ast.id;
+        tok.fit = 1;
+        tok.colorHex = ast.hex;
+        tok.x = pos.x;
+        tok.y = pos.y;
+        tok.z = pos.z;
+        tok.origX = pos.x;
+        tok.origY = pos.y;
+        tok.origZ = pos.z;
+        tok.hp = 3;
+        tok.maxHp = 3;
+        tok.isDropped = false;
+        tok.lockedOutIds = '';
+        this.state.tokens.set(tok.id, tok);
+      }
+    }
 
     if (this.state.phase === 'playing' && now >= this.roundIntermissionUntil) {
       this.state.roundTimeRemaining = Math.max(0, this.state.roundTimeRemaining - dt);

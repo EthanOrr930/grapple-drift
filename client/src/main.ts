@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { Client, Room } from '@colyseus/sdk';
 import {
   AVATAR_STYLES,
-  EDUCATION_POOL,
   WEAPONS,
   WeaponId,
 } from '../../shared/lexiconData';
@@ -142,21 +141,110 @@ const particles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> =
 let room: Room<LexiconRoomState> | null = null;
 let selectedAvatar = Math.floor(Math.random() * AVATAR_STYLES.length);
 let localScore = 0;
-let localCaptures = 0;
-let localPhrase = EDUCATION_POOL[0].phrase;
+let localWalletTokens = 0;
+let localBankedTokens = 0;
+let bankCooldownTimer = 0;
+let localLeaderName = '';
+let localLeaderScore = 0;
 let localRoundIndex = 0;
 let roomPhase: 'lobby' | 'playing' = 'lobby';
-let roundTimeRemaining = 180;
+let roundTimeRemaining = 240;
 let isSpectating = false;
-let spectateExtractedCount = 0;
-let spectateTotalPlayers = 1;
 let localRespawnUntil = 0;
 let localRespawnReason = '';
 let localRespawnTarget = '';
 let localRespawnIsRoundEnd = false;
-let localExtractedWord = '';
-let localExtractedFit = 0;
 let zoomAmount = 0;
+
+interface ActiveQuizUI {
+  tokenId: string;
+  expiresAt: number;
+  durationMs: number;
+  answered: boolean;
+}
+let activeQuiz: ActiveQuizUI | null = null;
+let quizCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+interface FlyingToken {
+  mesh: THREE.Mesh;
+  trail: THREE.Line;
+  trailPts: THREE.Vector3[];
+  p0: THREE.Vector3;
+  ctrl: THREE.Vector3;
+  toId: string;
+  startAt: number;
+  duration: number;
+  stepIdx: number;
+}
+const flyingTokens: FlyingToken[] = [];
+const flyingTokenGeo = new THREE.OctahedronGeometry(0.42, 0);
+
+function spawnFlyingHeistTokens(fromPos: THREE.Vector3, toId: string, count: number, colorHex: string) {
+  const visualCount = Math.min(16, Math.max(1, count));
+  const nowSec = performance.now() * 0.001;
+  const accentCol = parseInt(colorHex.replace('#', ''), 16) || 0xffab00;
+  for (let i = 0; i < visualCount; i++) {
+    const isGold = i % 2 === 0;
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: isGold ? 0xffab00 : accentCol,
+      emissiveIntensity: 2.0,
+      roughness: 0.1,
+      metalness: 0.8,
+    });
+    const mesh = new THREE.Mesh(flyingTokenGeo, mat);
+    mesh.position.copy(fromPos);
+    scene.add(mesh);
+
+    const trailPts = Array.from({ length: 8 }, () => fromPos.clone());
+    const trailGeo = new THREE.BufferGeometry().setFromPoints(trailPts);
+    const trailMat = new THREE.LineBasicMaterial({
+      color: isGold ? 0xffab00 : 0x00e5ff,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const trail = new THREE.Line(trailGeo, trailMat);
+    trail.frustumCulled = false;
+    scene.add(trail);
+
+    const spreadAng = (i / visualCount) * Math.PI * 2 + Math.random() * 0.4;
+    const ctrl = fromPos.clone().add(
+      new THREE.Vector3(Math.cos(spreadAng) * 9, 6 + Math.random() * 6, Math.sin(spreadAng) * 9)
+    );
+    flyingTokens.push({
+      mesh,
+      trail,
+      trailPts,
+      p0: fromPos.clone(),
+      ctrl,
+      toId,
+      startAt: nowSec + i * 0.055,
+      duration: 0.62,
+      stepIdx: i,
+    });
+  }
+}
+
+function closeQuizModal(tryRelock: boolean) {
+  if (quizCloseTimer !== null) {
+    clearTimeout(quizCloseTimer);
+    quizCloseTimer = null;
+  }
+  activeQuiz = null;
+  const quizEl = document.getElementById('quiz-overlay');
+  if (quizEl) quizEl.style.display = 'none';
+  if (
+    tryRelock &&
+    !isLocalRespawning() &&
+    document.getElementById('overlay')!.classList.contains('hidden')
+  ) {
+    try {
+      canvas.requestPointerLock();
+    } catch {
+      // Player can click canvas to re-lock cursor
+    }
+  }
+}
 
 function isLocalRespawning(): boolean {
   return gameMode === 'ctf' && localRespawnUntil > Date.now();
@@ -484,7 +572,7 @@ function getForwardVector(): THREE.Vector3 {
 }
 
 function tryStartGrapple() {
-  if (isSpectating || isLocalRespawning()) return;
+  if (isSpectating || isLocalRespawning() || Boolean(activeQuiz)) return;
   const fwd = getForwardVector();
   const raycaster = new THREE.Raycaster(player.pos, fwd, 1.5, 120);
   raycaster.camera = camera;
@@ -534,7 +622,7 @@ function stopGrapple() {
 }
 
 function fireWeapon() {
-  if (isSpectating || isLocalRespawning() || player.reloading || player.fireCooldown > 0) return;
+  if (isSpectating || isLocalRespawning() || Boolean(activeQuiz) || player.reloading || player.fireCooldown > 0) return;
   const w = WEAPONS[player.weaponId];
   if (player.ammo <= 0) {
     startReload();
@@ -658,7 +746,7 @@ function fireWeapon() {
 }
 
 function startReload() {
-  if (player.reloading || isSpectating || isLocalRespawning()) return;
+  if (player.reloading || isSpectating || isLocalRespawning() || Boolean(activeQuiz)) return;
   const w = WEAPONS[player.weaponId];
   if (player.ammo >= w.magSize) return;
   player.reloading = true;
@@ -806,11 +894,13 @@ function stepPhysics(dt: number) {
       showBanner('VOID DRIFT — RETURNED TO START', '#ff2a85', 2.6);
     } else if (!isLocalRespawning()) {
       localRespawnUntil = Date.now() + 5000;
-      localRespawnReason = 'VOID DRIFT — TOKEN RETURNED TO SPAWN';
-      localRespawnTarget = 'RANDOM ASTEROID';
+      localRespawnReason = 'VOID DRIFT — UNBANKED TOKENS LOST';
+      localRespawnTarget = 'MAIN ASTEROID (ATRIUM)';
       localRespawnIsRoundEnd = false;
       isSpectating = false;
       stopSentinelBeam();
+      closeQuizModal(false);
+      localWalletTokens = 0;
       zoomAmount = 0;
       gunGroup.visible = false;
       room?.send('void_death');
@@ -864,9 +954,131 @@ async function connectLAN() {
   room.onMessage('token_claimed', (d: { playerId: string; playerName: string; word: string; colorHex: string; x: number; y: number; z: number }) => {
     spawnImpactParticles(new THREE.Vector3(d.x, d.y, d.z), parseInt(d.colorHex.replace('#', ''), 16) || 0x00e5ff, 14);
     if (d.playerId === room?.sessionId) {
-      AudioFX.tokenClaim();
-      showBanner(`CLAIMED "${d.word.toUpperCase()}" — RETURN TO CENTRAL ATRIUM RING!`, d.colorHex, 3.5);
+      showBanner('+1 TOKEN IN WALLET — BANK IN ATRIUM OR RISK MORE!', d.colorHex, 3.2);
     }
+  });
+
+  room.onMessage('token_locked_out', () => {
+    AudioFX.quizWrong();
+    showBanner('LOCKED OUT OF THIS TOKEN — TRY ANOTHER CRYSTAL!', '#ff2a85', 2.4);
+  });
+
+  room.onMessage(
+    'quiz_start',
+    (d: { tokenId: string; category: string; colorHex: string; prompt: string; choices: string[]; durationMs: number }) => {
+      if (quizCloseTimer !== null) {
+        clearTimeout(quizCloseTimer);
+        quizCloseTimer = null;
+      }
+      mouseDownLeft = false;
+      beamFiring = false;
+      stopSentinelBeam();
+      stopGrapple();
+      zoomAmount = 0;
+
+      activeQuiz = {
+        tokenId: d.tokenId,
+        expiresAt: Date.now() + (d.durationMs || 15000),
+        durationMs: d.durationMs || 15000,
+        answered: false,
+      };
+
+      const catEl = document.getElementById('quiz-category');
+      if (catEl) {
+        catEl.textContent = d.category || 'QUIZ';
+        catEl.style.color = d.colorHex || '#00e5ff';
+      }
+      const promptEl = document.getElementById('quiz-prompt');
+      if (promptEl) promptEl.textContent = d.prompt;
+
+      const fb = document.getElementById('quiz-feedback');
+      if (fb) {
+        fb.textContent = '';
+        fb.style.color = '#94a3b8';
+        fb.style.display = 'none';
+      }
+
+      const bar = document.getElementById('quiz-timer-bar') as HTMLElement | null;
+      if (bar) {
+        bar.style.width = '100%';
+        bar.style.background = 'linear-gradient(90deg, #00e5ff, #ffab00, #ff2a85)';
+      }
+      const numEl = document.getElementById('quiz-timer-num');
+      if (numEl) {
+        numEl.textContent = `${((d.durationMs || 15000) / 1000).toFixed(1)}s`;
+        numEl.style.color = '#00e5ff';
+      }
+
+      document.querySelectorAll<HTMLButtonElement>('.quiz-btn').forEach((btn, idx) => {
+        btn.classList.remove('correct', 'wrong', 'dimmed');
+        btn.disabled = false;
+        const txtEl = btn.querySelector('.q-text');
+        if (txtEl) txtEl.textContent = d.choices[idx] ?? '';
+      });
+
+      const overlayEl = document.getElementById('quiz-overlay');
+      if (overlayEl) overlayEl.style.display = 'flex';
+      try {
+        if (document.pointerLockElement) document.exitPointerLock();
+      } catch {
+        // Ignore pointer lock exit failure
+      }
+      AudioFX.quizStart();
+    }
+  );
+
+  room.onMessage(
+    'quiz_result',
+    (d: {
+      correct: boolean;
+      timedOut: boolean;
+      chosenIndex: number;
+      correctIndex: number;
+      correctAnswer: string;
+      walletTokens: number;
+    }) => {
+      if (!activeQuiz) return;
+      activeQuiz.answered = true;
+
+      document.querySelectorAll<HTMLButtonElement>('.quiz-btn').forEach((btn, idx) => {
+        btn.disabled = true;
+        if (idx === d.correctIndex) {
+          btn.classList.add('correct');
+        } else if (!d.correct && idx === d.chosenIndex) {
+          btn.classList.add('wrong');
+        } else {
+          btn.classList.add('dimmed');
+        }
+      });
+
+      const fb = document.getElementById('quiz-feedback');
+      if (d.correct) {
+        localWalletTokens = d.walletTokens;
+        AudioFX.quizCorrect();
+        if (fb) {
+          fb.style.display = 'block';
+          fb.style.color = '#00e676';
+          fb.textContent = `+1 TOKEN TO WALLET! (${d.walletTokens} HELD — RETURN TO ATRIUM TO SEAL)`;
+        }
+      } else {
+        AudioFX.quizWrong();
+        if (fb) {
+          fb.style.display = 'block';
+          fb.style.color = '#ff2a85';
+          fb.textContent = d.timedOut
+            ? `TIME'S UP! ANSWER: ${d.correctAnswer} — TOKEN LOCKED`
+            : `MISS! ANSWER: ${d.correctAnswer} — TOKEN LOCKED FOR YOU`;
+        }
+      }
+
+      quizCloseTimer = setTimeout(() => {
+        closeQuizModal(true);
+      }, d.correct ? 1050 : 1550);
+    }
+  );
+
+  room.onMessage('quiz_cancel', () => {
+    closeQuizModal(false);
   });
 
   room.onMessage('match_started', () => {
@@ -880,88 +1092,111 @@ async function connectLAN() {
     } catch {
       // Browser may require a direct click from non-host clients
     }
-    showBanner('MATCH STARTED — EXTRACT A WORD TOKEN!', '#00e5ff', 3.5);
+    showBanner('MATCH STARTED — BREAK CRYSTALS & ANSWER TO EARN TOKENS!', '#00e5ff', 3.5);
   });
 
   room.onMessage(
-    'round_captured',
+    'tokens_banked',
     (d: {
       playerId: string;
       playerName: string;
-      word: string;
-      fit: number;
-      bestLockedWord?: string;
-      bestLockedFit?: number;
-      bestWord: string;
+      count: number;
       points: number;
-      isOptimal: boolean;
-      upgraded?: boolean;
-      keptPrevious?: boolean;
-      extractedCount: number;
-      totalPlayers: number;
+      stackBonus: number;
+      totalBanked: number;
+      colorHex: string;
     }) => {
-      AudioFX.capture(d.isOptimal || Boolean(d.upgraded));
-      spectateExtractedCount = d.extractedCount;
-      spectateTotalPlayers = d.totalPlayers;
-      let msg: string;
-      let color = d.isOptimal ? '#00e676' : '#ffab00';
-      if (d.upgraded) {
-        msg = `${d.playerName.toUpperCase()} UPGRADED TO "${d.word.toUpperCase()}" (${Math.round(d.fit * 100)}%) +${d.points}`;
-      } else if (d.keptPrevious && d.bestLockedWord) {
-        msg = `${d.playerName.toUpperCase()} DEPOSITED "${d.word.toUpperCase()}" (KEPT "${d.bestLockedWord.toUpperCase()}" ${Math.round((d.bestLockedFit ?? d.fit) * 100)}%) +${d.points}`;
-        color = '#00e5ff';
-      } else {
-        msg = `${d.playerName.toUpperCase()} LOCKED "${d.word.toUpperCase()}" (${d.extractedCount}/${d.totalPlayers}) +${d.points}`;
+      AudioFX.bankTokens(d.count);
+      spawnImpactParticles(new THREE.Vector3(0, -10.5, 0), 0xffab00, Math.min(28, 10 + d.count * 4));
+      if (d.playerId === room?.sessionId) {
+        localWalletTokens = 0;
+        localBankedTokens = d.totalBanked;
       }
-      showBanner(msg, color, 3.5);
+      const bonusTxt = d.stackBonus > 0 ? ` (+${d.stackBonus} STACK BONUS!)` : '';
+      showBanner(
+        `${d.playerName.toUpperCase()} SEALED ${d.count} TOKEN${d.count > 1 ? 'S' : ''} +${d.points} PTS${bonusTxt}`,
+        d.playerId === room?.sessionId ? '#00e676' : '#ffab00',
+        3.6
+      );
     }
   );
 
-  room.onMessage('final_countdown', (d: { seconds?: number }) => {
-    showBanner(`ALL DRIFTERS LOCKED IN — ${d.seconds ?? 35}s TO UPGRADE YOUR WORD!`, '#ffab00', 4.0);
-  });
+  room.onMessage(
+    'tokens_stolen',
+    (d: {
+      fromId: string;
+      toId: string;
+      fromX: number;
+      fromY: number;
+      fromZ: number;
+      count: number;
+      attackerName: string;
+      targetName: string;
+      colorHex: string;
+    }) => {
+      spawnFlyingHeistTokens(new THREE.Vector3(d.fromX, d.fromY, d.fromZ), d.toId, d.count, d.colorHex);
+      if (d.toId === room?.sessionId) {
+        AudioFX.tokenClaim();
+        showBanner(
+          `HEIST! STOLE ${d.count} TOKEN${d.count > 1 ? 'S' : ''} FROM ${d.targetName.toUpperCase()}!`,
+          '#ffab00',
+          3.6
+        );
+      } else if (d.fromId === room?.sessionId) {
+        localWalletTokens = 0;
+        showBanner(
+          `${d.attackerName.toUpperCase()} STOLE YOUR ${d.count} TOKEN${d.count > 1 ? 'S' : ''}!`,
+          '#ff2a85',
+          3.6
+        );
+      } else {
+        showBanner(
+          `${d.attackerName.toUpperCase()} ROBBED ${d.targetName.toUpperCase()} OF ${d.count} TOKEN${d.count > 1 ? 'S' : ''}!`,
+          '#ffab00',
+          3.0
+        );
+      }
+    }
+  );
 
   room.onMessage(
     'round_complete',
     (d: {
       winnerName: string;
-      winnerWord: string;
-      winnerFit: number;
-      bestWord: string;
-      bestFit?: number;
-      phrase: string;
-      entries?: Array<{ name: string; colorHex: string; word: string; fit: number }>;
+      winnerScore: number;
+      timedOut?: boolean;
+      entries?: Array<{ name: string; colorHex: string; banked: number; tags: number; score: number }>;
     }) => {
-      AudioFX.capture(true);
+      AudioFX.bankTokens(5);
+      closeQuizModal(false);
       const summary = document.getElementById('round-summary');
       if (summary) {
+        const topScore = Math.max(100, d.winnerScore || 100);
         const rowsHtml = (d.entries || [])
-          .map((e) => {
-            const pct = Math.round(e.fit * 100);
+          .map((e, idx) => {
+            const pct = Math.min(100, Math.round((e.score / topScore) * 100));
             return (
               `<div class="rs-row">` +
-              `<span style="color:${e.colorHex};font-weight:700;overflow:hidden;text-overflow:ellipsis;">${e.name}</span>` +
-              `<span>${e.word.toUpperCase()}</span>` +
+              `<span style="color:${e.colorHex};font-weight:700;overflow:hidden;text-overflow:ellipsis;">#${idx + 1} ${e.name}</span>` +
+              `<span>${e.banked} BANK · ${e.tags} TAG</span>` +
               `<div class="rs-bar-bg"><div class="rs-bar-fill" style="width:${pct}%;background:${e.colorHex};"></div></div>` +
-              `<span style="text-align:right;">${pct}%</span>` +
+              `<span style="text-align:right;font-weight:700;">${e.score}</span>` +
               `</div>`
             );
           })
           .join('');
         summary.innerHTML =
-          `<div class="rs-title">ROUND COMPLETE · SEMANTIC FIT COMPARISON</div>` +
-          `<div class="rs-phrase">${d.phrase}</div>` +
+          `<div class="rs-title">${d.timedOut ? 'TIME UP · ' : ''}ROUND COMPLETE · PODIUM</div>` +
+          `<div class="rs-phrase">WINNER: ${d.winnerName.toUpperCase()} (${d.winnerScore} PTS)</div>` +
           rowsHtml +
-          `<div class="rs-best">OPTIMAL MATCH: "${d.bestWord.toUpperCase()}" (${Math.round((d.bestFit ?? 0.96) * 100)}% FIT)</div>`;
+          `<div class="rs-best">RESPAWNING ALL DRIFTERS IN CENTRAL ATRIUM...</div>`;
         summary.style.display = 'block';
         setTimeout(() => {
           summary.style.display = 'none';
-        }, 4500);
+        }, 4800);
       }
       showBanner(
-        `ROUND WINNER: ${d.winnerName.toUpperCase()} ("${d.winnerWord.toUpperCase()}" ${Math.round(
-          d.winnerFit * 100
-        )}%)`,
+        `ROUND WINNER: ${d.winnerName.toUpperCase()} (${d.winnerScore} PTS)`,
         '#00e676',
         4.5
       );
@@ -1007,9 +1242,10 @@ async function connectLAN() {
   room.onMessage(
     'player_respawn',
     (d: { reason: string; respawnSeconds?: number; spawnTarget?: string; isRoundEnd?: boolean }) => {
+      closeQuizModal(false);
       localRespawnUntil = Date.now() + (d.respawnSeconds || 5) * 1000;
       localRespawnReason = d.reason || 'ELIMINATED';
-      localRespawnTarget = d.spawnTarget || 'RANDOM ASTEROID';
+      localRespawnTarget = d.spawnTarget || 'MAIN ASTEROID (ATRIUM)';
       localRespawnIsRoundEnd = Boolean(d.isRoundEnd);
       isSpectating = false;
       sentinelGraceUntil = 0;
@@ -1023,10 +1259,7 @@ async function connectLAN() {
       player.carriedTheme = '';
       player.carriedFit = 0;
       player.carriedColor = '';
-      if (d.isRoundEnd) {
-        localExtractedWord = '';
-        localExtractedFit = 0;
-      }
+      localWalletTokens = 0;
       player.weaponId = 'pulse';
       player.specialWeaponId = '';
       player.reloading = false;
@@ -1076,7 +1309,7 @@ async function connectLAN() {
 
     const prevPhase = roomPhase;
     roomPhase = state.phase === 'playing' ? 'playing' : 'lobby';
-    roundTimeRemaining = state.roundTimeRemaining ?? 180;
+    roundTimeRemaining = state.roundTimeRemaining ?? 240;
 
     if (prevPhase === 'lobby' && roomPhase === 'playing') {
       document.getElementById('lobby-panel')!.style.display = 'none';
@@ -1089,14 +1322,7 @@ async function connectLAN() {
       buildArenaFromSeed(state.worldSeed);
     }
 
-    localPhrase = state.phrase;
     localRoundIndex = state.roundIndex;
-
-    const phraseEl = document.getElementById('phrase-pill')!;
-    phraseEl.innerHTML =
-      roomPhase === 'lobby'
-        ? 'LOBBY — WAITING FOR VIP HOST TO START'
-        : state.phrase.replace('____', '<span class="blank">____</span>');
 
     // Sync local player authoritative fields
     const me = state.players.get(room!.sessionId);
@@ -1105,15 +1331,13 @@ async function connectLAN() {
         selectedAvatar = me.avatarIndex;
         setPreviewSkin(selectedAvatar);
       }
-      localExtractedWord = me.extractedWord || '';
-      localExtractedFit = me.extractedFit || 0;
 
       const nowMs = Date.now();
       if (me.respawnUntil > nowMs) {
         localRespawnUntil = me.respawnUntil;
         if (!localRespawnReason) {
           localRespawnReason = 'RESPAWNING';
-          localRespawnTarget = 'SECTOR DEPLOY';
+          localRespawnTarget = 'MAIN ASTEROID (ATRIUM)';
         }
       } else if (localRespawnUntil > 0 && me.respawnUntil === 0 && me.hp > 0) {
         localRespawnUntil = 0;
@@ -1151,7 +1375,8 @@ async function connectLAN() {
       }
 
       localScore = me.score;
-      localCaptures = me.captures;
+      localWalletTokens = me.walletTokens || 0;
+      localBankedTokens = me.bankedTokens || 0;
       player.hp = me.hp;
       player.maxHp = me.maxHp;
       player.carriedWord = me.carriedWord;
@@ -1169,7 +1394,7 @@ async function connectLAN() {
       }
     }
 
-    // Sync tokens
+    // Sync tokens (tint locked-out crystals crimson & dimmed)
     const tokIds = new Set<string>();
     state.tokens.forEach((t, id) => {
       tokIds.add(id);
@@ -1180,11 +1405,25 @@ async function connectLAN() {
         tokenVisuals.set(id, tv);
       } else {
         tv.hp = t.hp;
-        const cNum = parseInt(t.colorHex.replace('#', ''), 16) || 0x00e5ff;
-        tv.hpBars.forEach((bar, idx) => {
-          (bar.material as THREE.MeshBasicMaterial).color.setHex(idx < t.hp ? cNum : 0x263248);
-        });
       }
+
+      const lockedIds = t.lockedOutIds ? t.lockedOutIds.split(',') : [];
+      const isLockedForMe = Boolean(room?.sessionId && lockedIds.includes(room.sessionId));
+      const cNum = parseInt(t.colorHex.replace('#', ''), 16) || 0x00e5ff;
+      const tintNum = isLockedForMe ? 0xff2a85 : cNum;
+      const crystal = tv.group.children[0] as THREE.Mesh | undefined;
+      const wire = tv.group.children[1] as THREE.Mesh | undefined;
+      if (crystal?.material instanceof THREE.MeshStandardMaterial) {
+        crystal.material.emissive.setHex(tintNum);
+        crystal.material.emissiveIntensity = isLockedForMe ? 0.35 : 1.5;
+      }
+      if (wire?.material instanceof THREE.MeshBasicMaterial) {
+        wire.material.color.setHex(tintNum);
+        wire.material.opacity = isLockedForMe ? 0.25 : 0.55;
+      }
+      tv.hpBars.forEach((bar, idx) => {
+        (bar.material as THREE.MeshBasicMaterial).color.setHex(idx < tv.hp ? tintNum : 0x263248);
+      });
     });
     for (const [id, tv] of tokenVisuals.entries()) {
       if (!tokIds.has(id)) {
@@ -1229,29 +1468,27 @@ async function connectLAN() {
     const sbRows: Array<{
       name: string;
       colorHex: string;
-      carriedWord: string;
+      walletTokens: number;
+      bankedTokens: number;
       spectating: boolean;
-      extractedWord: string;
-      extractedFit: number;
-      captures: number;
       tags: number;
       score: number;
     }> = [];
-    let extCount = 0;
-    let totCount = 0;
+    let bestLeaderName = '';
+    let bestLeaderScore = 0;
 
     state.players.forEach((p, id) => {
-      totCount++;
-      if (p.extractedWord) extCount++;
       const alive = p.hp > 0 && p.respawnUntil <= now;
+      if (p.score > bestLeaderScore) {
+        bestLeaderScore = p.score;
+        bestLeaderName = p.name;
+      }
       sbRows.push({
         name: p.name,
         colorHex: p.colorHex,
-        carriedWord: p.carriedWord,
+        walletTokens: p.walletTokens || 0,
+        bankedTokens: p.bankedTokens || 0,
         spectating: p.spectating,
-        extractedWord: p.extractedWord,
-        extractedFit: p.extractedFit,
-        captures: p.captures,
         tags: p.tags,
         score: p.score,
       });
@@ -1267,14 +1504,25 @@ async function connectLAN() {
       av.updateFromState(0.033, {
         x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed,
         weaponId: p.weaponId, carriedWord: p.carriedWord, carriedColor: p.carriedColor,
+        walletTokens: p.walletTokens || 0,
         grappleActive: alive && !p.spectating && p.grappleActive, gx: p.gx, gy: p.gy, gz: p.gz,
         name: p.name, colorHex: p.colorHex, spectating: alive && p.spectating,
         beamActive: alive && p.beamActive, beamFocus: p.beamFocus,
         beamEx: p.beamEx, beamEy: p.beamEy, beamEz: p.beamEz,
       });
     });
-    spectateExtractedCount = extCount;
-    spectateTotalPlayers = totCount;
+    localLeaderName = bestLeaderName;
+    localLeaderScore = bestLeaderScore;
+
+    const phraseEl = document.getElementById('phrase-pill')!;
+    if (roomPhase === 'lobby') {
+      phraseEl.textContent = 'LOBBY — WAITING FOR VIP HOST TO START';
+    } else if (localLeaderName && localLeaderScore > 0) {
+      phraseEl.innerHTML =
+        `ROUND ${localRoundIndex + 1} · LEADER: <span class="blank">${escapeHtml(localLeaderName.toUpperCase())} (${localLeaderScore} PTS)</span> · BREAK CRYSTALS TO QUIZ!`;
+    } else {
+      phraseEl.textContent = `ROUND ${localRoundIndex + 1} — BREAK CRYSTALS TO QUIZ · RETURN TOKENS TO ATRIUM!`;
+    }
 
     for (const [id, av] of remotePlayers.entries()) {
       if (!activeIds.has(id)) {
@@ -1328,18 +1576,16 @@ async function connectLAN() {
       document.getElementById('btn-resume')!.style.display = 'inline-block';
     }
 
-    sbRows.sort((a, b) => b.score - a.score);
+    sbRows.sort((a, b) => b.score - a.score || b.bankedTokens - a.bankedTokens || b.walletTokens - a.walletTokens);
     document.getElementById('sb-body')!.innerHTML = sbRows
       .map((r) => {
-        const carryPart = r.carriedWord ? `CARRY: ${escapeHtml(r.carriedWord.toUpperCase())}` : '';
-        const lockPart = r.extractedWord
-          ? `BEST: ${escapeHtml(r.extractedWord.toUpperCase())} (${Math.round(r.extractedFit * 100)}%)`
-          : '';
-        const statusCell =
-          carryPart && lockPart
-            ? `${carryPart} · ${lockPart}`
-            : carryPart || lockPart || (r.spectating ? 'SENTINEL' : '—');
-        return `<tr><td style="color:${r.colorHex};font-weight:700;">${escapeHtml(r.name)}</td><td>${statusCell}</td><td>${r.captures}</td><td>${r.tags}</td><td>${r.score}</td></tr>`;
+        const walletCell =
+          r.walletTokens > 0
+            ? `<span style="color:#ffab00;font-weight:700;">${r.walletTokens}T${r.spectating ? ' · SENT' : ''}</span>`
+            : r.spectating
+              ? '<span style="color:#ffab00;">SENTINEL</span>'
+              : '0';
+        return `<tr><td style="color:${r.colorHex};font-weight:700;">${escapeHtml(r.name)}</td><td>${walletCell}</td><td>${r.bankedTokens}</td><td>${r.tags}</td><td style="font-weight:700;">${r.score}</td></tr>`;
       })
       .join('');
   });
@@ -1364,7 +1610,7 @@ function updatePersonTracker() {
   const trackerEl = document.getElementById('person-tracker');
   if (!trackerEl) return;
 
-  if (gameMode !== 'ctf' || isSpectating || isLocalRespawning() || !room || roomPhase !== 'playing') {
+  if (gameMode !== 'ctf' || isSpectating || isLocalRespawning() || Boolean(activeQuiz) || !room || roomPhase !== 'playing') {
     trackerEl.style.display = 'none';
     return;
   }
@@ -1378,7 +1624,7 @@ function updatePersonTracker() {
     name: string;
     colorHex: string;
     spectating: boolean;
-    carrying: boolean;
+    walletTokens: number;
     dist: number;
     horizDist: number;
     dy: number;
@@ -1401,7 +1647,7 @@ function updatePersonTracker() {
       name: p.name || 'DRIFTER',
       colorHex: p.colorHex || '#00e5ff',
       spectating: Boolean(p.spectating),
-      carrying: Boolean(p.carriedWord),
+      walletTokens: p.walletTokens || 0,
       dist: Math.hypot(dx, dy, dz),
       horizDist: Math.hypot(localRight, localFwd),
       dy,
@@ -1482,8 +1728,8 @@ function updatePersonTracker() {
         ctx.fill();
         ctx.stroke();
       } else {
-        if (t.carrying) {
-          ctx.strokeStyle = '#ffffff';
+        if (t.walletTokens > 0) {
+          ctx.strokeStyle = '#ffab00';
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(bx, by, 6, 0, Math.PI * 2);
@@ -1534,8 +1780,8 @@ function updatePersonTracker() {
           const elev = t.dy > 8 ? '↑' : t.dy < -8 ? '↓' : '';
           const badge = t.spectating
             ? '<span class="tracker-badge sent">SENT</span>'
-            : t.carrying
-              ? '<span class="tracker-badge tok">TOK</span>'
+            : t.walletTokens > 0
+              ? `<span class="tracker-badge tok">${t.walletTokens}T</span>`
               : '';
           const safeName = escapeHtml(t.name.slice(0, 9));
           return `<div class="tracker-row"><span class="tracker-left"><span style="color:#94a3b8;">${dir}${elev}</span><span style="color:${t.colorHex};font-weight:700;">${safeName}</span>${badge}</span><span class="tracker-dist">${Math.round(t.dist)}m</span></div>`;
@@ -1583,7 +1829,7 @@ function updateHUD() {
   const timeStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   document.getElementById('score-pill')!.textContent =
     gameMode === 'ctf'
-      ? `TIME ${timeStr} · SCORE ${localScore} · CAP ${localCaptures} · SEED ${currentSeed}`
+      ? `TIME ${timeStr} · SCORE ${localScore} · BANK ${localBankedTokens} · SEED ${currentSeed}`
       : `SCORE ${localScore} · SEED ${currentSeed}`;
 
   // Respawn countdown overlay
@@ -1595,7 +1841,7 @@ function updateHUD() {
       document.getElementById('respawn-reason')!.textContent = localRespawnReason || 'ELIMINATED';
       const rem = Math.max(0, (localRespawnUntil - Date.now()) / 1000);
       document.getElementById('respawn-timer')!.textContent = `RESPAWNING IN ${rem.toFixed(1)}s`;
-      document.getElementById('respawn-target')!.textContent = `SPAWNING IN ${localRespawnTarget || 'RANDOM ASTEROID'}`;
+      document.getElementById('respawn-target')!.textContent = `SPAWNING IN ${localRespawnTarget || 'MAIN ASTEROID (ATRIUM)'}`;
     } else {
       respawnEl.style.display = 'none';
     }
@@ -1649,7 +1895,7 @@ function updateHUD() {
   const tokWord = tokHud.querySelector('.word') as HTMLElement;
   const tokSub = document.getElementById('token-sub')!;
   const retArrow = document.getElementById('return-arrow')!;
-  if (player.carriedWord) {
+  if (localWalletTokens > 0) {
     const distAtrium = Math.round(Math.hypot(player.pos.x, player.pos.y + 10.5, player.pos.z));
     const angToAtrium = Math.atan2(player.pos.x, player.pos.z);
     let rel = angToAtrium - player.yaw;
@@ -1658,21 +1904,20 @@ function updateHUD() {
     const dirIcon = Math.abs(rel) < 0.45 ? '▲' : rel > 0 ? '◄' : '►';
     retArrow.textContent = `${dirIcon} RETURN TO ATRIUM · ${distAtrium}m`;
     retArrow.style.display = 'block';
-    tokWord.textContent = `CARRYING: "${player.carriedWord.toUpperCase()}"`;
-    tokWord.style.color = player.carriedColor || '#ffab00';
-    tokSub.textContent = localExtractedWord
-      ? `BEST LOCKED: "${localExtractedWord.toUpperCase()}" (${Math.round(localExtractedFit * 100)}%) · ATRIUM TO UPGRADE`
-      : 'FLY INTO CENTRAL ATRIUM RING TO LOCK · [Q/G] DROP';
-  } else if (localExtractedWord) {
-    retArrow.style.display = 'none';
-    tokWord.textContent = `BEST LOCKED: "${localExtractedWord.toUpperCase()}" (${Math.round(localExtractedFit * 100)}%)`;
-    tokWord.style.color = '#00e676';
-    tokSub.textContent = `HUNT MORE CRYSTALS TO UPGRADE FIT · ${localPhrase}`;
+    const potentialStack =
+      localWalletTokens > 1 ? Math.round(((localWalletTokens - 1) * localWalletTokens) / 2) * 25 : 0;
+    const potentialPts = localWalletTokens * 100 + potentialStack;
+    tokWord.textContent = `WALLET: ${localWalletTokens} TOKEN${localWalletTokens > 1 ? 'S' : ''} (+${potentialPts} PTS)`;
+    tokWord.style.color = '#ffab00';
+    tokSub.textContent =
+      potentialStack > 0
+        ? `HIGH RISK! SEAL IN ATRIUM (+${potentialStack} STACK BONUS) · DEATH DROPS ALL!`
+        : 'FLY INTO CENTRAL ATRIUM RING TO SEAL · OR HUNT MORE FOR STACK BONUS!';
   } else {
     retArrow.style.display = 'none';
-    tokWord.textContent = 'NO TOKEN CARRIED';
-    tokWord.style.color = '#94a3b8';
-    tokSub.textContent = `ROUND ${localRoundIndex + 1} · ${localPhrase}`;
+    tokWord.textContent = localBankedTokens > 0 ? `WALLET EMPTY · ${localBankedTokens} SEALED` : 'WALLET: 0 TOKENS';
+    tokWord.style.color = localBankedTokens > 0 ? '#00e676' : '#94a3b8';
+    tokSub.textContent = `ROUND ${localRoundIndex + 1} · BREAK CRYSTALS & ANSWER TO EARN TOKENS`;
   }
 
   // Weapon HUD / Sentinel Prism Meter (under cursor + bottom-right)
@@ -1821,6 +2066,16 @@ function initUI() {
     muteBtn.textContent = `AUDIO: ${AudioFX.muted ? 'OFF' : 'ON'}`;
   };
 
+  document.querySelectorAll<HTMLButtonElement>('.quiz-btn').forEach((btn) => {
+    btn.onclick = () => {
+      if (!activeQuiz || activeQuiz.answered || !room) return;
+      const choiceIndex = Number(btn.dataset.idx);
+      if (!Number.isInteger(choiceIndex) || choiceIndex < 0 || choiceIndex > 3) return;
+      activeQuiz.answered = true;
+      room.send('quiz_answer', { choiceIndex });
+    };
+  });
+
   document.addEventListener('pointerlockchange', () => {
     pointerLocked = document.pointerLockElement === canvas;
     if (!pointerLocked) {
@@ -1828,18 +2083,21 @@ function initUI() {
       if (beamFiring) stopSentinelBeam();
       zoomAmount = 0;
       stopGrapple();
-      document.getElementById('overlay')!.classList.remove('hidden');
+      if (!activeQuiz) {
+        document.getElementById('overlay')!.classList.remove('hidden');
+      }
     }
   });
 
   document.addEventListener('mousemove', (e) => {
-    if (!pointerLocked) return;
+    if (!pointerLocked || activeQuiz) return;
     const sens = 0.0022 / (1 + zoomAmount);
     player.yaw -= e.movementX * sens;
     player.pitch = Math.max(-Math.PI * 0.48, Math.min(Math.PI * 0.48, player.pitch - e.movementY * sens));
   });
 
   canvas.addEventListener('mousedown', (e) => {
+    if (activeQuiz) return;
     if (!pointerLocked) {
       if (roomPhase === 'playing' || gameMode === 'gauntlet') {
         canvas.requestPointerLock();
@@ -1893,6 +2151,20 @@ function initUI() {
 
   window.addEventListener('keydown', (e) => {
     keys.add(e.code);
+    if (activeQuiz && !activeQuiz.answered && room) {
+      let pick = -1;
+      if (e.code === 'Digit1' || e.code === 'Numpad1') pick = 0;
+      else if (e.code === 'Digit2' || e.code === 'Numpad2') pick = 1;
+      else if (e.code === 'Digit3' || e.code === 'Numpad3') pick = 2;
+      else if (e.code === 'Digit4' || e.code === 'Numpad4') pick = 3;
+      if (pick >= 0) {
+        e.preventDefault();
+        activeQuiz.answered = true;
+        room.send('quiz_answer', { choiceIndex: pick });
+        return;
+      }
+    }
+    if (activeQuiz) return;
     if (e.code === 'Tab') {
       e.preventDefault();
       document.getElementById('scoreboard')!.classList.add('show');
@@ -1906,9 +2178,6 @@ function initUI() {
     if (e.code === 'KeyE') tryStartGrapple();
     if (e.code === 'KeyR') startReload();
     if (e.code === 'KeyF') player.flashlightOn = !player.flashlightOn;
-    if ((e.code === 'KeyQ' || e.code === 'KeyG') && player.carriedWord) {
-      room?.send('drop_token', { x: player.pos.x, y: player.pos.y, z: player.pos.z });
-    }
   });
 
   window.addEventListener('keyup', (e) => {
@@ -2086,19 +2355,39 @@ function animate() {
     camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
   } else {
     prismGroup.visible = false;
-    if (pointerLocked) {
+    if (pointerLocked && !activeQuiz) {
       stepPhysics(dt);
+    } else if (activeQuiz) {
+      player.vel.multiplyScalar(Math.max(0, 1 - dt * 5));
     }
     // Camera sync
     camera.position.copy(player.pos);
     camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
   }
+
+  if (activeQuiz && !activeQuiz.answered) {
+    const remMs = Math.max(0, activeQuiz.expiresAt - Date.now());
+    const bar = document.getElementById('quiz-timer-bar') as HTMLElement | null;
+    const numEl = document.getElementById('quiz-timer-num');
+    if (bar) {
+      const pct = Math.max(0, Math.min(100, (remMs / activeQuiz.durationMs) * 100));
+      bar.style.width = `${pct.toFixed(1)}%`;
+      bar.style.background =
+        remMs <= 4000 ? '#ff2a85' : 'linear-gradient(90deg, #00e5ff, #ffab00, #ff2a85)';
+    }
+    if (numEl) {
+      numEl.textContent = `${(remMs / 1000).toFixed(1)}s`;
+      numEl.style.color = remMs <= 4000 ? '#ff2a85' : '#00e5ff';
+    }
+  }
+
+  const quizOpen = Boolean(activeQuiz);
   sharedLightUniforms.uFlashPos.value.copy(respawning ? camera.position : player.pos);
   sharedLightUniforms.uFlashDir.value.copy(getForwardVector());
   sharedLightUniforms.uFlashOn.value = !respawning && player.flashlightOn ? 1.0 : 0.0;
 
   // Dynamic Speed FOV + Z-Key 2x Zoom + Scope Overlay
-  const wantZoom = keys.has('KeyZ') && pointerLocked && !isSpectating && !respawning && !player.reloading;
+  const wantZoom = keys.has('KeyZ') && pointerLocked && !isSpectating && !respawning && !quizOpen && !player.reloading;
   zoomAmount += ((wantZoom ? 1 : 0) - zoomAmount) * Math.min(1, dt * 12);
   const zoomMult = 1 + zoomAmount;
   const baseFov = respawning
@@ -2106,14 +2395,14 @@ function animate() {
     : isSpectating
       ? 68
       : 80 + Math.min(18, (player.vel.length() / 46) * 18) * (1 - zoomAmount * 0.85);
-  const targetFov = baseFov / (isSpectating || respawning ? 1 : zoomMult);
+  const targetFov = baseFov / (isSpectating || respawning || quizOpen ? 1 : zoomMult);
   if (Math.abs(targetFov - camera.fov) > 0.05) {
     camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 10);
     camera.updateProjectionMatrix();
   }
 
   const activeWeapon = WEAPONS[player.weaponId];
-  const scoped = Boolean(activeWeapon.hasScope) && zoomAmount > 0.35 && !isSpectating && !respawning;
+  const scoped = Boolean(activeWeapon.hasScope) && zoomAmount > 0.35 && !isSpectating && !respawning && !quizOpen;
   const scopeOverlayEl = document.getElementById('scope-overlay');
   const reticleWrapEl = document.getElementById('reticle-wrap');
   const zoomBadgeEl = document.getElementById('zoom-badge');
@@ -2137,15 +2426,15 @@ function animate() {
       zoomBadgeEl.style.display = 'none';
     } else {
       scopeOverlayEl.style.display = 'none';
-      reticleWrapEl.style.display = respawning ? 'none' : 'block';
+      reticleWrapEl.style.display = respawning || quizOpen ? 'none' : 'block';
       zoomBadgeEl.style.display =
-        !isSpectating && !respawning && zoomAmount > 0.12 ? 'block' : 'none';
-      if (!isSpectating && !respawning && zoomAmount > 0.12) {
+        !isSpectating && !respawning && !quizOpen && zoomAmount > 0.12 ? 'block' : 'none';
+      if (!isSpectating && !respawning && !quizOpen && zoomAmount > 0.12) {
         zoomBadgeEl.textContent = `ZOOM ${zoomMult.toFixed(1)}X`;
       }
     }
   }
-  gunGroup.visible = !isSpectating && !respawning && !scoped;
+  gunGroup.visible = !isSpectating && !respawning && !quizOpen && !scoped;
 
   if (muzzleFlashTimer > 0) {
     muzzleFlashTimer -= dt;
@@ -2168,7 +2457,7 @@ function animate() {
     }
   }
 
-  if (mouseDownLeft && pointerLocked && !respawning && !isSpectating && WEAPONS[player.weaponId].autoFire) {
+  if (mouseDownLeft && pointerLocked && !respawning && !quizOpen && !isSpectating && WEAPONS[player.weaponId].autoFire) {
     fireWeapon();
   }
 
@@ -2220,7 +2509,7 @@ function animate() {
     pv.core.position.y = Math.sin(elapsed * 2.8 + phase) * 0.28;
     pv.ring.rotation.z += dt * 1.5;
     pv.ring.position.y = -0.35 + Math.sin(elapsed * 2.8 + phase + 0.6) * 0.14;
-    if (!respawning && !isSpectating && pv.group.visible && player.pos.distanceTo(pv.pos) < 3.0 && pointerLocked) {
+    if (!respawning && !isSpectating && !quizOpen && pv.group.visible && player.pos.distanceTo(pv.pos) < 3.0 && pointerLocked) {
       room?.send('claim_pickup', { pickupId: pv.id });
     }
   });
@@ -2242,16 +2531,18 @@ function animate() {
     dv.group.lookAt(dv.orbitCenter);
   });
 
-  // Atrium Capture Ring check
-  if (gameMode === 'ctf' && !respawning && player.carriedWord && room) {
+  // Atrium Capture Ring check (seal all wallet tokens)
+  bankCooldownTimer = Math.max(0, bankCooldownTimer - dt);
+  if (gameMode === 'ctf' && !respawning && !quizOpen && localWalletTokens > 0 && room) {
     const distXZ = Math.hypot(player.pos.x, player.pos.z);
-    if (distXZ < 5.5 && Math.abs(player.pos.y + 10.5) < 4.5) {
+    if (distXZ < 6.0 && Math.abs(player.pos.y + 10.5) < 4.5 && bankCooldownTimer <= 0) {
+      bankCooldownTimer = 0.75;
       room.send('capture_token');
     }
   }
   if (captureRingMesh) {
     captureRingMesh.rotation.z += dt * 0.6;
-    if (player.carriedWord) {
+    if (localWalletTokens > 0) {
       const pulse = 1.0 + Math.sin(elapsed * 6.5) * 0.14;
       captureRingMesh.scale.setScalar(pulse);
       (captureRingMesh.material as THREE.MeshBasicMaterial).color.setHex(0x00ffaa);
@@ -2317,6 +2608,59 @@ function animate() {
     if (p.life <= 0) {
       scene.remove(p.mesh);
       particles.splice(i, 1);
+    }
+  }
+
+  // Smooth animated heist tokens zipping from killed victim to killer
+  const nowSec = performance.now() * 0.001;
+  for (let i = flyingTokens.length - 1; i >= 0; i--) {
+    const ft = flyingTokens[i];
+    if (nowSec < ft.startAt) continue;
+
+    let destPos: THREE.Vector3;
+    if (ft.toId === room?.sessionId) {
+      destPos = player.pos.clone().add(new THREE.Vector3(0, -0.45, 0));
+    } else {
+      const rp = remotePlayers.get(ft.toId);
+      const sp = room?.state.players.get(ft.toId);
+      destPos = rp
+        ? rp.group.position.clone().add(new THREE.Vector3(0, 0.4, 0))
+        : sp
+          ? new THREE.Vector3(sp.x, sp.y + 0.4, sp.z)
+          : ft.ctrl.clone();
+    }
+
+    const rawT = Math.min(1, (nowSec - ft.startAt) / ft.duration);
+    const t = rawT * rawT * (3 - 2 * rawT);
+    const invT = 1 - t;
+    const pos = ft.p0
+      .clone()
+      .multiplyScalar(invT * invT)
+      .addScaledVector(ft.ctrl, 2 * invT * t)
+      .addScaledVector(destPos, t * t);
+
+    ft.mesh.position.copy(pos);
+    ft.mesh.rotation.y += dt * 10;
+    ft.mesh.rotation.x += dt * 6;
+    ft.mesh.scale.setScalar(0.75 + Math.sin(rawT * Math.PI) * 0.55);
+
+    for (let k = ft.trailPts.length - 1; k > 0; k--) {
+      ft.trailPts[k].copy(ft.trailPts[k - 1]);
+    }
+    ft.trailPts[0].copy(pos);
+    ft.trail.geometry.setFromPoints(ft.trailPts);
+
+    if (rawT >= 1) {
+      spawnImpactParticles(destPos, 0xffab00, 6);
+      if (ft.toId === room?.sessionId || ft.stepIdx % 2 === 0) {
+        AudioFX.tokenZip(ft.stepIdx);
+      }
+      scene.remove(ft.mesh);
+      (ft.mesh.material as THREE.Material).dispose();
+      scene.remove(ft.trail);
+      ft.trail.geometry.dispose();
+      (ft.trail.material as THREE.Material).dispose();
+      flyingTokens.splice(i, 1);
     }
   }
 

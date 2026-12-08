@@ -1,0 +1,10 @@
+If lines in your SolidWorks sketch are BLUE, what does that mean?;The sketch is Under Defined;The sketch is Fully Defined;The sketch is Over Defined;The sketch is set to construction geometry
+If lines in your SolidWorks sketch are BLACK, what does that mean?;The sketch is Fully Defined;The sketch is Under Defined;The sketch has a rebuild error;The sketch is locked and cannot be edited
+How many constraints and dimensions should you add to a sketch?;Just enough so every line turns black;As many as possible until lines turn red;None so you can drag lines freely;Only one dimension per sketch
+If lines in your SolidWorks sketch turn YELLOW, what does that mean?;There is a conflicting or dangling relation;The sketch is Fully Defined;The sketch is in 3D mode;The material has not been set
+What is the file extension for a SolidWorks Part file?;.SLDPRT;.STEP;.SLDDRW;.STL
+Which file type should you export from SolidWorks to send a model to Orca Slicer?;.STEP;.SLDPRT;.SLDDRW;.PDF
+What happens when you hold and drag the middle mouse scroll wheel in SolidWorks?;It rotates your 3D view;It deletes the selected line;It extrudes your sketch;It opens a new file
+What is the left-hand panel that lists your planes, sketches, and feature history called?;FeatureManager Design Tree;CommandManager;PropertyManager;ConfigurationManager
+What does dragging the Rollback Bar upward in the FeatureManager do?;Temporarily steps back in feature history;Permanently deletes newer features;Exports the part to a drawing;Zooms out to fit the screen
+What does pressing Ctrl + 8 (Normal To) do in SolidWorks?;Rotates your view flat to the selected plane or face;Saves and closes the part;Creates a new sketch;Switches to isometric view

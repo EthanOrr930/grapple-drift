@@ -1,0 +1,10 @@
+What is the best way to create a sphere in SolidWorks?;Revolve a semicircle 360 degrees around its diameter;Extrude cuts all around a cube;Draw a circle on each plane and extrude;Stack flat circles on top of each other
+Which plane is usually best to sketch on first when starting a new part?;The plane that matches the most descriptive profile of the part;Always the Right Plane no matter the shape;Whichever plane is hidden;You do not need a plane to start a sketch
+What is the difference between Extrude Boss/Base and Extrude Cut?;Extrude Boss adds material and Extrude Cut removes material;Extrude Boss is only for circles and Extrude Cut is for squares;Extrude Cut adds material and Extrude Boss removes it;They do the exact same thing
+What does a Revolve Boss/Base feature need to spin a 2D sketch into a 3D shape?;An axis of revolution or centerline;At least three separate sketches;A 3D assembly file;A fillet on every corner
+What is the difference between a Fillet and a Chamfer?;Fillet rounds an edge while Chamfer bevels it at an angle;Fillet adds material while Chamfer only cuts;Chamfer is for circles and Fillet is for squares;They are the same tool
+Which Extrude end condition adds material equally in both directions from the sketch plane?;Mid Plane;Blind;Through All;Up To Surface
+Why is Through All better than Blind for a hole that must always go completely through a part?;It stays a through-hole even if part thickness changes;It renders faster on the computer;It automatically adds threads;Blind cannot cut through solid bodies
+Before you can extrude a 2D sketch into a solid block, what must the sketch profile be?;A completely closed loop with no gaps;Made only of construction lines;Left open on at least one side;Colored red
+Which feature repeats a hole evenly around a round plate or wheel?;Circular Pattern;Linear Pattern;Mirror;Extrude Cut
+What does Design Intent mean in parametric CAD modeling?;Building a model so it updates predictably when dimensions change;Picking the final color and texture of a part;Exporting the model for 3D printing;Drawing without adding any dimensions

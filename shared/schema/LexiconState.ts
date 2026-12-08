@@ -40,6 +40,9 @@ export class PlayerState extends Schema {
   @type('boolean') spectating: boolean = false;
   @type('string') extractedWord: string = '';
   @type('number') extractedFit: number = 0;
+  @type('number') walletTokens: number = 0;
+  @type('number') bankedTokens: number = 0;
+  @type('boolean') inQuiz: boolean = false;
 
   @type('boolean') beamActive: boolean = false;
   @type('number') beamFocus: number = 0;
@@ -63,6 +66,7 @@ export class TokenState extends Schema {
   @type('number') hp: number = 3;
   @type('number') maxHp: number = 3;
   @type('boolean') isDropped: boolean = false;
+  @type('string') lockedOutIds: string = '';
 }
 
 export class PickupState extends Schema {

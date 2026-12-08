@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LEXICON // DRIFT — LAN Asteroid Arena</title>
+  <title>GRAPPLE // RUSH — Zero-G Token Heist</title>
   <link rel="stylesheet" href="/src/styles.css" />
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
 
   <div id="boot-screen">
-    <div class="boot-title">LEXICON // DRIFT</div>
+    <div class="boot-title">GRAPPLE // RUSH</div>
     <div class="boot-bar-wrap"><div id="boot-bar" class="boot-bar-fill"></div></div>
     <div id="boot-sub" class="boot-sub">INITIALIZING KENNEY GLB ASSETS...</div>
   </div>
@@ -20,7 +20,7 @@
       <div id="zone-pill" class="hud-pill">CENTRAL ATRIUM</div>
       <div id="compass-wrap">
         <div id="compass"></div>
-        <div id="phrase-pill">Phrase: <span class="blank">____</span></div>
+        <div id="phrase-pill">TOKEN HEIST · STACK & BANK AT ATRIUM</div>
       </div>
       <div id="score-pill" class="hud-pill">SCORE 0 · CAP 0 · SEED 4072</div>
     </div>
@@ -65,8 +65,8 @@
 
     <div id="token-hud" class="hud-pill">
       <div id="return-arrow" class="return-arrow" style="display:none;"></div>
-      <div class="word">NO TOKEN CARRIED</div>
-      <div id="token-sub" style="font-size: 11px; color: #94a3b8;">SHOOT A WORD CRYSTAL IN THE ASTEROIDS</div>
+      <div class="word">WALLET: 0 TOKENS</div>
+      <div id="token-sub" style="font-size: 11px; color: #94a3b8;">SHOOT A TOKEN CRYSTAL TO CLAIM · BANK AT ATRIUM</div>
     </div>
 
     <div id="round-summary" class="round-summary" style="display:none;"></div>
@@ -74,7 +74,7 @@
     <div id="respawn-overlay" style="display:none;">
       <div id="respawn-reason" class="respawn-reason">ELIMINATED</div>
       <div id="respawn-timer" class="respawn-timer">RESPAWNING IN 5.0s</div>
-      <div id="respawn-target" class="respawn-target">SPAWNING ON RANDOM ASTEROID</div>
+      <div id="respawn-target" class="respawn-target">SPAWNING IN MAIN ASTEROID (ATRIUM)</div>
     </div>
 
     <div id="scope-overlay" style="display:none;">
@@ -87,6 +87,24 @@
         <div id="scope-weapon" class="scope-tag scope-tl">VOID MARKSMAN</div>
         <div id="scope-zoom" class="scope-tag scope-bl">ZOOM 2.0X</div>
         <div id="scope-range" class="scope-tag scope-br">---m</div>
+      </div>
+    </div>
+
+    <div id="quiz-overlay" style="display:none;">
+      <div class="quiz-card">
+        <div class="quiz-header">
+          <span id="quiz-category" class="quiz-cat-badge">DRAWINGS</span>
+          <span id="quiz-timer-num" class="quiz-timer-num">15.0s</span>
+        </div>
+        <div class="quiz-timer-track"><div id="quiz-timer-bar" class="quiz-timer-bar"></div></div>
+        <div id="quiz-prompt" class="quiz-prompt">Question prompt</div>
+        <div class="quiz-grid">
+          <button type="button" class="quiz-btn q-red" data-idx="0"><span class="q-shape">▲ [1]</span><span class="q-text"></span></button>
+          <button type="button" class="quiz-btn q-blue" data-idx="1"><span class="q-shape">◆ [2]</span><span class="q-text"></span></button>
+          <button type="button" class="quiz-btn q-yellow" data-idx="2"><span class="q-shape">● [3]</span><span class="q-text"></span></button>
+          <button type="button" class="quiz-btn q-green" data-idx="3"><span class="q-shape">■ [4]</span><span class="q-text"></span></button>
+        </div>
+        <div id="quiz-feedback" class="quiz-feedback" style="display:none;"></div>
       </div>
     </div>
 
@@ -103,8 +121,8 @@
       <thead>
         <tr>
           <th>DRIFTER</th>
-          <th>CARRYING</th>
-          <th>CAPTURES</th>
+          <th>WALLET</th>
+          <th>BANKED</th>
           <th>TAGS</th>
           <th>SCORE</th>
         </tr>
@@ -116,12 +134,12 @@
   <div id="overlay">
     <div class="overlay-card">
       <div>
-        <div class="brand-tag">MARCHING CUBES · TRON BLOOM · COLYSEUS LAN</div>
-        <h1 class="overlay-title">LEXICON // DRIFT</h1>
+        <div class="brand-tag">ZERO-G TOKEN HEIST · TRON BLOOM · COLYSEUS LAN</div>
+        <h1 class="overlay-title">GRAPPLE // RUSH</h1>
         <p class="overlay-sub">
-          Grapple across 6 procedural Marching Cubes asteroids, shatter semantic word crystals (3 hits),
-          grab the Sentinel Core atop the Central Atrium for 10s of Prism power, and lock higher-fit words
-          into the Atrium ring to upgrade your best match.
+          Grapple across 6 procedural asteroids, crack crystals and snap-answer 15s challenges to stack unlimited
+          tokens in your wallet. Dive back into the Central Atrium ring to seal the deal for massive stack bonuses —
+          or blast stacked rivals to swipe every token they hold!
         </p>
 
         <label class="field-label" for="player-name-input">CALLSIGN</label>
@@ -148,7 +166,7 @@
 
         <div class="btn-row">
           <button id="btn-new-seed" class="btn" style="display:none;">NEW SEED</button>
-          <button id="btn-next-round" class="btn" style="display:none;">NEXT PHRASE</button>
+          <button id="btn-next-round" class="btn" style="display:none;">NEW ROUND</button>
           <button id="btn-reset-scores" class="btn" style="display:none;">RESET SCORES</button>
           <button id="btn-bloom" class="btn">BLOOM: ON</button>
           <button id="btn-mute" class="btn">AUDIO: ON</button>
@@ -162,8 +180,8 @@
         <div class="controls-list">
           <b>WASD</b> Move · <b>SHIFT</b> Sprint · <b>SPACE</b> Jump<br/>
           <b>LMB</b> Shoot · <b>RMB / E</b> Grapple · <b>Z</b> Scope / Zoom (2×)<br/>
-          <b>SCROLL / ARROWS</b> Swap Weapon · <b>C</b> Fast Fall<br/>
-          <b>R</b> Reload · <b>Q / G</b> Drop Token · <b>F</b> Flashlight<br/>
+          <b>SCROLL / ARROWS</b> Swap Weapon · <b>1–4</b> Quick Quiz Answer<br/>
+          <b>R</b> Reload · <b>C</b> Fast Fall · <b>F</b> Flashlight<br/>
           <b>TAB</b> Live LAN Leaderboard · <b>ESC</b> Menu
         </div>
       </div>
