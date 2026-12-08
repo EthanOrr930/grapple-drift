@@ -38,6 +38,7 @@ interface ActiveQuiz {
   choices: string[];
   correctIndex: number;
   correctAnswer: string;
+  unlockAt: number;
   expiresAt: number;
 }
 
@@ -270,8 +271,11 @@ export class LexiconRoom extends Room {
         const foundIdx = this.asteroids.findIndex((a) => a.id === tok.theme);
         const astIndex = foundIdx >= 1 ? foundIdx : 1;
         const q = drawQuestionForPlayer(p.id, tok.theme);
+        const readDelayMs = 1000;
         const durationMs = 15000;
-        const expiresAt = Date.now() + durationMs;
+        const now = Date.now();
+        const unlockAt = now + readDelayMs;
+        const expiresAt = unlockAt + durationMs;
 
         this.activeQuizzes.set(p.id, {
           tokenId: tok.id,
@@ -281,6 +285,7 @@ export class LexiconRoom extends Room {
           choices: q.choices,
           correctIndex: q.correctIndex,
           correctAnswer: q.correctAnswer,
+          unlockAt,
           expiresAt,
         });
         p.inQuiz = true;
@@ -294,11 +299,14 @@ export class LexiconRoom extends Room {
           prompt: q.prompt,
           choices: q.choices,
           durationMs,
+          readDelayMs,
         });
       }
     });
 
     this.onMessage('quiz_answer', (client, data: { choiceIndex: number }) => {
+      const quiz = this.activeQuizzes.get(client.sessionId);
+      if (!quiz || Date.now() < quiz.unlockAt) return;
       this.resolveQuiz(client.sessionId, Number(data?.choiceIndex), false);
     });
 

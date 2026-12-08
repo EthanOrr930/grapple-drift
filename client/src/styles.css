@@ -1115,6 +1115,12 @@ canvas#game-canvas {
 .quiz-btn.dimmed {
   opacity: 0.38;
 }
+.quiz-btn.read-lock {
+  opacity: 0.45;
+  filter: saturate(0.5);
+  cursor: wait;
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.35);
+}
 .quiz-feedback {
   margin-top: 16px;
   padding: 10px 14px;

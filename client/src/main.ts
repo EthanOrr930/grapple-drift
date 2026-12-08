@@ -185,8 +185,11 @@ let zoomAmount = 0;
 
 interface ActiveQuizUI {
   tokenId: string;
+  unlockAt: number;
   expiresAt: number;
   durationMs: number;
+  readDelayMs: number;
+  unlocked: boolean;
   answered: boolean;
 }
 let activeQuiz: ActiveQuizUI | null = null;
@@ -892,20 +895,32 @@ function fireWeapon() {
     });
   }
 
+  const camRight = w.id === 'twin' ? new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion) : null;
+
   for (let p = 0; p < w.pellets; p++) {
     const dir = baseDir.clone();
-    dir.x += (Math.random() - 0.5) * w.spread * 2;
-    dir.y += (Math.random() - 0.5) * w.spread * 2;
-    dir.z += (Math.random() - 0.5) * w.spread * 2;
+    let tracerStart = muzzlePos;
+    if (camRight) {
+      const side = p === 0 ? -1 : 1;
+      dir.addScaledVector(camRight, side * 0.0028);
+      dir.x += (Math.random() - 0.5) * w.spread;
+      dir.y += (Math.random() - 0.5) * w.spread;
+      dir.z += (Math.random() - 0.5) * w.spread;
+      tracerStart = muzzlePos.clone().addScaledVector(camRight, side * 0.12);
+    } else {
+      dir.x += (Math.random() - 0.5) * w.spread * 2;
+      dir.y += (Math.random() - 0.5) * w.spread * 2;
+      dir.z += (Math.random() - 0.5) * w.spread * 2;
+    }
     dir.normalize();
 
     const rc = new THREE.Raycaster(origin, dir, 0.2, 260);
     const hits = rc.intersectObjects(castTargets, false);
     const endPt = hits.length > 0 ? hits[0].point : origin.clone().addScaledVector(dir, 140);
 
-    spawnTracer(muzzlePos, endPt, w.tracerColor);
+    spawnTracer(tracerStart, endPt, w.tracerColor);
     room?.send('fire_fx', {
-      sx: muzzlePos.x, sy: muzzlePos.y, sz: muzzlePos.z,
+      sx: tracerStart.x, sy: tracerStart.y, sz: tracerStart.z,
       ex: endPt.x, ey: endPt.y, ez: endPt.z,
       color: w.tracerColor,
     });
@@ -1189,7 +1204,15 @@ async function connectLAN() {
 
   room.onMessage(
     'quiz_start',
-    (d: { tokenId: string; category: string; colorHex: string; prompt: string; choices: string[]; durationMs: number }) => {
+    (d: {
+      tokenId: string;
+      category: string;
+      colorHex: string;
+      prompt: string;
+      choices: string[];
+      durationMs: number;
+      readDelayMs?: number;
+    }) => {
       if (quizCloseTimer !== null) {
         clearTimeout(quizCloseTimer);
         quizCloseTimer = null;
@@ -1200,10 +1223,17 @@ async function connectLAN() {
       stopGrapple();
       zoomAmount = 0;
 
+      const readDelayMs = d.readDelayMs ?? 1000;
+      const durationMs = d.durationMs || 15000;
+      const now = Date.now();
+      const locked = readDelayMs > 0;
       activeQuiz = {
         tokenId: d.tokenId,
-        expiresAt: Date.now() + (d.durationMs || 15000),
-        durationMs: d.durationMs || 15000,
+        unlockAt: now + readDelayMs,
+        expiresAt: now + readDelayMs + durationMs,
+        durationMs,
+        readDelayMs,
+        unlocked: !locked,
         answered: false,
       };
 
@@ -1217,25 +1247,36 @@ async function connectLAN() {
 
       const fb = document.getElementById('quiz-feedback');
       if (fb) {
-        fb.textContent = '';
-        fb.style.color = '#94a3b8';
-        fb.style.display = 'none';
+        if (locked) {
+          fb.textContent = `READ QUESTION — ANSWERS UNLOCK IN ${(readDelayMs / 1000).toFixed(1)}s`;
+          fb.style.color = '#00e5ff';
+          fb.style.display = 'block';
+        } else {
+          fb.textContent = '';
+          fb.style.color = '#94a3b8';
+          fb.style.display = 'none';
+        }
       }
 
       const bar = document.getElementById('quiz-timer-bar') as HTMLElement | null;
       if (bar) {
-        bar.style.width = '100%';
-        bar.style.background = 'linear-gradient(90deg, #00e5ff, #ffab00, #ff2a85)';
+        bar.style.width = locked ? '0%' : '100%';
+        bar.style.background = locked
+          ? '#00e5ff'
+          : 'linear-gradient(90deg, #00e5ff, #ffab00, #ff2a85)';
       }
       const numEl = document.getElementById('quiz-timer-num');
       if (numEl) {
-        numEl.textContent = `${((d.durationMs || 15000) / 1000).toFixed(1)}s`;
-        numEl.style.color = '#00e5ff';
+        numEl.textContent = locked
+          ? `READ ${(readDelayMs / 1000).toFixed(1)}s`
+          : `${(durationMs / 1000).toFixed(1)}s`;
+        numEl.style.color = locked ? '#ffab00' : '#00e5ff';
       }
 
       document.querySelectorAll<HTMLButtonElement>('.quiz-btn').forEach((btn, idx) => {
         btn.classList.remove('correct', 'wrong', 'dimmed');
-        btn.disabled = false;
+        btn.classList.toggle('read-lock', locked);
+        btn.disabled = locked;
         const txtEl = btn.querySelector('.q-text');
         if (txtEl) txtEl.textContent = d.choices[idx] ?? '';
       });
@@ -1266,6 +1307,7 @@ async function connectLAN() {
 
       document.querySelectorAll<HTMLButtonElement>('.quiz-btn').forEach((btn, idx) => {
         btn.disabled = true;
+        btn.classList.remove('read-lock');
         if (idx === d.correctIndex) {
           btn.classList.add('correct');
         } else if (!d.correct && idx === d.chosenIndex) {
@@ -2334,7 +2376,15 @@ function initUI() {
 
   document.querySelectorAll<HTMLButtonElement>('.quiz-btn').forEach((btn) => {
     btn.onclick = () => {
-      if (!activeQuiz || activeQuiz.answered || !room) return;
+      if (
+        !activeQuiz ||
+        activeQuiz.answered ||
+        !activeQuiz.unlocked ||
+        Date.now() < activeQuiz.unlockAt ||
+        !room
+      ) {
+        return;
+      }
       const choiceIndex = Number(btn.dataset.idx);
       if (!Number.isInteger(choiceIndex) || choiceIndex < 0 || choiceIndex > 3) return;
       activeQuiz.answered = true;
@@ -2366,7 +2416,13 @@ function initUI() {
     }
 
     const b = keybindSettings.binds;
-    if (activeQuiz && !activeQuiz.answered && room) {
+    if (
+      activeQuiz &&
+      !activeQuiz.answered &&
+      activeQuiz.unlocked &&
+      Date.now() >= activeQuiz.unlockAt &&
+      room
+    ) {
       let pick = -1;
       if (code === b.quiz1 || (b.quiz1 === 'Digit1' && code === 'Numpad1')) pick = 0;
       else if (code === b.quiz2 || (b.quiz2 === 'Digit2' && code === 'Numpad2')) pick = 1;
@@ -2732,18 +2788,52 @@ function animate() {
   }
 
   if (activeQuiz && !activeQuiz.answered) {
-    const remMs = Math.max(0, activeQuiz.expiresAt - Date.now());
+    const now = Date.now();
     const bar = document.getElementById('quiz-timer-bar') as HTMLElement | null;
     const numEl = document.getElementById('quiz-timer-num');
-    if (bar) {
-      const pct = Math.max(0, Math.min(100, (remMs / activeQuiz.durationMs) * 100));
-      bar.style.width = `${pct.toFixed(1)}%`;
-      bar.style.background =
-        remMs <= 4000 ? '#ff2a85' : 'linear-gradient(90deg, #00e5ff, #ffab00, #ff2a85)';
-    }
-    if (numEl) {
-      numEl.textContent = `${(remMs / 1000).toFixed(1)}s`;
-      numEl.style.color = remMs <= 4000 ? '#ff2a85' : '#00e5ff';
+    const fb = document.getElementById('quiz-feedback');
+    if (now < activeQuiz.unlockAt) {
+      const remRead = Math.max(0, activeQuiz.unlockAt - now);
+      const fillPct =
+        activeQuiz.readDelayMs > 0
+          ? Math.min(100, ((activeQuiz.readDelayMs - remRead) / activeQuiz.readDelayMs) * 100)
+          : 100;
+      if (bar) {
+        bar.style.width = `${fillPct.toFixed(1)}%`;
+        bar.style.background = '#00e5ff';
+      }
+      if (numEl) {
+        numEl.textContent = `READ ${(remRead / 1000).toFixed(1)}s`;
+        numEl.style.color = '#ffab00';
+      }
+      if (fb) {
+        fb.textContent = `READ QUESTION — ANSWERS UNLOCK IN ${(remRead / 1000).toFixed(1)}s`;
+        fb.style.color = '#00e5ff';
+        fb.style.display = 'block';
+      }
+    } else {
+      if (!activeQuiz.unlocked) {
+        activeQuiz.unlocked = true;
+        document.querySelectorAll<HTMLButtonElement>('.quiz-btn').forEach((btn) => {
+          btn.disabled = false;
+          btn.classList.remove('read-lock');
+        });
+        if (fb) {
+          fb.textContent = '';
+          fb.style.display = 'none';
+        }
+      }
+      const remMs = Math.max(0, activeQuiz.expiresAt - now);
+      if (bar) {
+        const pct = Math.max(0, Math.min(100, (remMs / activeQuiz.durationMs) * 100));
+        bar.style.width = `${pct.toFixed(1)}%`;
+        bar.style.background =
+          remMs <= 4000 ? '#ff2a85' : 'linear-gradient(90deg, #00e5ff, #ffab00, #ff2a85)';
+      }
+      if (numEl) {
+        numEl.textContent = `${(remMs / 1000).toFixed(1)}s`;
+        numEl.style.color = remMs <= 4000 ? '#ff2a85' : '#00e5ff';
+      }
     }
   }
 
