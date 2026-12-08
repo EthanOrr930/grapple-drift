@@ -18,3 +18,24 @@ How does choosing a smaller layer height affect your 3D print?;It makes the prin
 What is a brim used for in 3D printing?;An extra flat ring around the base to help the part stick to the bed;A lid printed on top of a hollow box;A tool used to clean the nozzle;The name of the printer power switch
 What is G-code?;The step-by-step movement and temperature instructions for the printer;The password for the classroom Wi-Fi;The SolidWorks sketch constraint menu;A type of 3D printing filament
 Why should you check the sliced preview before sending a print to the printer?;To spot floating layers, missing supports, or adhesion issues early;To change the SolidWorks part dimensions;To cool down the printer faster;To automatically remove supports after printing
+
+What is the most common classroom filament known for easy printing and low warping?;PLA;ABS;Nylon;Polycarbonate
+What is a skirt in 3D printing?;A separate loop printed around the part to prime the nozzle;A solid base glued under the part;Internal grid infill;The top smooth layer
+How is a brim different from a skirt in Orca Slicer?;A brim touches the part to hold it down while a skirt does not touch;A skirt is printed on top of the part;A brim uses zero filament;They are identical
+What is a raft in 3D printing?;A thick disposable base printed completely underneath the part;A type of tree support;The cooling fan shroud;A LAN network setting
+What type of supports look like branching limbs and are often easier to remove?;Tree supports;Grid infill;Solid rafts;Brim loops
+Why is the very first layer of a 3D print the most critical?;Poor first-layer adhesion causes the whole print to detach or fail;It determines the filament color;It spins the spool faster;It sets the file extension
+What causes warping on the bottom corners of a 3D printed part?;Uneven cooling pulling edges up off the build plate;Using a .STEP file instead of .STL;Having too many drawings;Rotating the camera view
+What is stringing on a 3D print?;Thin wispy plastic hairs left when the nozzle travels across gaps;Cracks along the build plate;Missing infill inside the part;Wrong printer IP address
+What slicer setting pulls filament slightly backward during travel moves to reduce stringing?;Retraction;Brim width;Layer height;Infill density
+What are walls (or perimeters) in Orca Slicer?;The solid outer shells tracing the outside contour of each layer;The support towers under overhangs;The Wi-Fi firewall settings;The metal frame of the printer
+Which setting usually adds MORE strength to a 3D print per gram of plastic: extra walls or tiny infill boosts?;Adding more outer walls (perimeters);Lowering the bed temperature;Turning off the preview;Disabling alignment
+What does the nozzle diameter (commonly 0.4 mm) control on a 3D printer?;The width of the extruded plastic line and maximum practical layer height;The height of the entire build volume;The printer's IP address;The filament spool weight
+Roughly what is a typical standard layer height for a 0.4 mm nozzle?;0.20 mm;2.00 mm;0.001 mm;5.00 mm
+Why is .STEP generally preferred over .STL when exporting from SolidWorks to Orca Slicer?;STEP preserves smooth exact CAD curves instead of coarse triangles;STL files cannot be sliced;STEP automatically changes filament color;STEP skips the build plate
+What does a bridge mean in 3D printing?;Printing plastic straight across an open horizontal gap between two supports;Connecting two printers with a cable;Joining two SolidWorks planes;A type of brim
+What happens if a part is hovering even 1 mm above the build plate in Orca Slicer?;It tries to print in midair and turns into spaghetti unless laid flat or supported;The printer lowers the ceiling;It prints twice as strong;Orca Slicer deletes the part
+Which tool in Orca Slicer lets you click a specific face of your model to snap it flat onto the bed?;Lay on Face (Auto-Orient / Place on Face);Paint-on Infill;Measure;Split to Parts
+What does the Scale tool in Orca Slicer let you do?;Resize the model larger or smaller before slicing;Change the printer model to Neptune 4 Plus;Edit the printer's IP address;Add SolidWorks sketch relations
+Why should you wait for the build plate to cool slightly before flexing off a print?;Parts release more easily without bending or damaging the bed surface;The filament changes from PLA to metal;The slicer finishes exporting G-code;It increases infill percentage
+What does the time and filament estimate in Orca Slicer Preview tell you?;How long the print will take and how many grams of filament it uses;The exact SolidWorks sketch color;Whether the LAN cable is unplugged;How many views are in your drawing

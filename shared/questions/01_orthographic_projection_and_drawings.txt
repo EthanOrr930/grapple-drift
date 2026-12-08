@@ -8,3 +8,19 @@ Which drawing view slices a part open to reveal internal features?;Section View;
 Where does the Right Side View go on a standard multi-view drawing?;To the right of the Front View;Directly above the Top View;Directly below the Front View;To the left of the Front View
 What do we call reference lines used as guides or centerlines in a drawing or sketch?;Construction lines;Visible object lines;Hidden lines;Dimension lines
 Which view shows a 3D angled picture of the whole part at once?;Isometric View;Front View;Top View;Right View
+
+What does a centerline (long-short-long dash) mark on a drawing?;The axis or center of a symmetrical feature or hole;A hidden wall behind the part;The thickest outer edge;Where to apply glue
+Which solid, thick line shows the visible outer edges of an object?;Object line;Hidden line;Construction line;Extension line
+What is the main purpose of dimension lines on an engineering drawing?;To show exact sizes and locations of features;To shade 3D surfaces;To hide internal holes;To mark the printer IP address
+In Third-Angle Projection (US standard), where does the Bottom View go?;Directly below the Front View;Directly above the Top View;To the right of the Right View;Inside the title block
+In Third-Angle Projection, where does the Left Side View go?;To the left of the Front View;To the right of the Front View;Above the Top View;Below the Front View
+What does the Title Block in the corner of a drawing sheet show?;Part name, author, scale, and units;The 3D printer nozzle temperature;The infill percentage;All hidden sketch relations
+What does a scale of 2:1 on an engineering drawing mean?;The drawing is shown twice as large as the real part;The drawing is half the size of the real part;The part has two identical holes;Two sheets are needed to print it
+What does a scale of 1:2 on an engineering drawing mean?;The drawing is half the size of the real part;The drawing is twice as large as the real part;The part is 2 inches tall;Only one view is included
+Which drawing view shows the true shape of an angled or slanted surface?;Auxiliary View;Detail View;Isometric View;Bottom View
+Why should Top and Front views always line up vertically on a drawing?;So widths align directly between views;To save printer ink;Because SolidWorks only allows one width;To make the drawing look angled
+Why should Front and Right Side views always line up horizontally?;So heights match straight across both views;So the part rotates automatically;To hide dashed lines;To change the scale to 2:1
+What symbol is placed in front of a number to show a circle's diameter?;Ø;R;°;±
+What letter is placed in front of a number to show an arc or fillet radius?;R;Ø;D;X
+What are thin lines that extend out from a part's edges to anchor a dimension called?;Extension lines;Hidden lines;Cutting plane lines;Visible object lines
+What does the arrows-and-letters line (like A-A) indicate on a drawing?;Where a Section View slices through the part;Where to fold the paper;The heaviest side of the part;Which edge gets a chamfer

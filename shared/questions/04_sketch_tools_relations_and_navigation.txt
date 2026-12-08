@@ -8,3 +8,19 @@ Which sketch relation forces two lines or circles to stay the exact same size?;E
 Which tool sets exact measurements like lengths, angles, and diameters in a sketch?;Smart Dimension;Trim Entities;Extrude Cut;Fillet
 What is a gray Driven Dimension in a SolidWorks sketch?;A reference dimension that updates automatically without controlling size;A broken dimension that must be deleted;A dimension locked by a global variable;A dimension only visible in 3D printing
 What happens when you roll the middle mouse scroll wheel forward or backward in SolidWorks?;It zooms in and out;It deletes your last sketch line;It switches between Front and Top views;It saves the part as a STEP file
+
+Which sketch relation forces two lines to stay at a 90-degree angle to each other?;Perpendicular;Parallel;Tangent;Collinear
+Which sketch relation keeps two lines pointing in the exact same direction without ever meeting?;Parallel;Perpendicular;Concentric;Midpoint
+Which sketch relation puts two separate line segments along the exact same infinite straight line?;Collinear;Tangent;Concentric;Equal
+Which sketch relation locks a point directly onto the exact center of a line segment?;Midpoint;Tangent;Parallel;Horizontal
+Which sketch relation makes a line stay completely flat left-to-right?;Horizontal;Vertical;Perpendicular;Concentric
+Which sketch relation makes a line stay completely straight up-and-down?;Vertical;Horizontal;Tangent;Equal
+Which sketch relation mirrors two points or lines evenly across a centerline?;Symmetric;Concentric;Collinear;Coradial
+Which sketch tool creates a parallel copy of existing edges at a set distance inward or outward?;Offset Entities;Trim Entities;Convert Entities;Smart Dimension
+Which sketch tool projects existing 3D model edges onto your current 2D sketch plane?;Convert Entities;Trim Entities;Mirror Entities;Fillet
+Which sketch tool rounds sharp 2D corners right inside a sketch?;Sketch Fillet;Smart Dimension;Centerline;Trim Entities
+Which sketch tool creates a rounded-end stadium shape often used for adjustable bolt mounts?;Slot;Polygon;Spline;Centerline
+Which sketch tool lets you draw a smooth freeform curve through multiple control points?;Spline;Corner Rectangle;Centerline;Polygon
+Which sketch tool lets you copy sketch lines cleanly across a centerline?;Mirror Entities;Trim Entities;Convert Entities;Offset Entities
+Which relation keeps a point locked anywhere along a line or circle without fixing its end?;Coincident;Equal;Parallel;Symmetric
+What is the fastest way to cancel an active sketch tool like Line in SolidWorks?;Press the Escape (Esc) key;Close SolidWorks;Press Ctrl + 8;Scroll the mouse wheel

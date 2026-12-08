@@ -8,3 +8,19 @@ Why is Through All better than Blind for a hole that must always go completely t
 Before you can extrude a 2D sketch into a solid block, what must the sketch profile be?;A completely closed loop with no gaps;Made only of construction lines;Left open on at least one side;Colored red
 Which feature repeats a hole evenly around a round plate or wheel?;Circular Pattern;Linear Pattern;Mirror;Extrude Cut
 What does Design Intent mean in parametric CAD modeling?;Building a model so it updates predictably when dimensions change;Picking the final color and texture of a part;Exporting the model for 3D printing;Drawing without adding any dimensions
+
+Which feature scoops out the inside of a solid part to leave thin uniform walls?;Shell;Revolve Boss;Linear Pattern;Draft
+Which feature copies holes or bosses evenly in rows and columns?;Linear Pattern;Circular Pattern;Shell;Revolve Cut
+Which feature creates an exact symmetrical copy of a feature across a plane?;Mirror;Offset Entities;Fillet;Draft
+Which feature sweeps a 2D profile along a curved path like a pipe or handle?;Swept Boss/Base;Extrude Boss/Base;Linear Pattern;Chamfer
+Which feature blends smoothly between two or more different cross-section sketches?;Lofted Boss/Base;Extrude Cut;Mirror;Hole Wizard
+What does the Blind end condition do in an Extrude Boss or Cut?;Extrudes a specific fixed distance you type in;Always cuts through the entire part;Extrudes equally in both directions;Stops at the nearest plane automatically
+What does the Up To Surface end condition do in an Extrude?;Stops the extrusion cleanly when it hits a chosen face;Extrudes forever in both directions;Adds a rounded fillet on top;Turns the extrusion into a shell
+Which tool creates standardized threaded, countersunk, or counterbored holes?;Hole Wizard;Trim Entities;Fillet;Linear Pattern
+What happens if you revolve a rectangle around one of its straight edges 360 degrees?;You get a solid cylinder;You get a hollow sphere;You get a pyramid;You get a flat cube
+What happens if you revolve a circle around a centerline that does not touch the circle?;You get a donut shape (torus);You get a solid sphere;You get a rectangular block;You get a cone
+What happens if you revolve a right triangle around one of its perpendicular legs 360 degrees?;You get a solid cone;You get a flat plate;You get a cube;You get a hollow tube
+When should you usually add small cosmetic Fillets and Chamfers in your feature tree?;Near the end of modeling after main shapes are finished;As the very first feature before any sketch;Inside a 2D drawing title block only;After exporting G-code
+What is a Thin Feature in an Extrude Boss?;Extruding an open or closed sketch into a wall with set thickness;Making the part transparent;Deleting the middle of an assembly;Reducing the polygon count
+What does checking Merge Result do on an Extrude Boss?;Combines the new boss into one single solid body;Splits the part into separate STL files;Turns the boss into construction geometry;Hides the previous feature
+Which feature removes material by spinning a 2D profile around a centerline?;Revolved Cut;Extrude Boss;Fillet;Circular Pattern

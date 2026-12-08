@@ -8,3 +8,19 @@ What happens when you hold and drag the middle mouse scroll wheel in SolidWorks?
 What is the left-hand panel that lists your planes, sketches, and feature history called?;FeatureManager Design Tree;CommandManager;PropertyManager;ConfigurationManager
 What does dragging the Rollback Bar upward in the FeatureManager do?;Temporarily steps back in feature history;Permanently deletes newer features;Exports the part to a drawing;Zooms out to fit the screen
 What does pressing Ctrl + 8 (Normal To) do in SolidWorks?;Rotates your view flat to the selected plane or face;Saves and closes the part;Creates a new sketch;Switches to isometric view
+
+If lines in your SolidWorks sketch turn RED, what does that mean?;The sketch is Over Defined with conflicting items;The sketch is Fully Defined;The sketch is ready to 3D print;The sketch is hidden
+What is the file extension for a SolidWorks Assembly file?;.SLDASM;.SLDPRT;.SLDDRW;.STEP
+What is the file extension for a SolidWorks 2D Drawing file?;.SLDDRW;.SLDPRT;.SLDASM;.STL
+Which three default reference planes exist in every new SolidWorks part?;Front, Top, and Right Planes;Left, Back, and Bottom Planes;X, Y, and Z Sketches;Origin, Axis, and Mate Planes
+What does pressing the F key do in the SolidWorks viewport?;Zooms to Fit the whole model on screen;Deletes the current feature;Opens the Fillet tool;Flips the sketch upside down
+What does pressing the Spacebar open in SolidWorks?;The View Orientation selector cube;The Smart Dimension tool;The Save As menu;The Material library
+What is the top toolbar with tabs like Features, Sketch, and Evaluate called?;CommandManager;FeatureManager Design Tree;Status Bar;Task Pane
+Where does the PropertyManager appear when you activate a tool like Extrude?;On the left panel where you enter tool settings;At the bottom right clock;In a separate browser tab;Only when exporting a drawing
+What does holding Ctrl + Middle Mouse Drag do in SolidWorks?;Pans the view side to side and up and down;Rotates the model 360 degrees;Zooms straight to the origin;Extrudes the active sketch
+What does the tiny blue and red Origin symbol in a sketch represent?;The fixed (0, 0, 0) reference point of the part;A sketch error that must be deleted;The center of gravity only;The 3D printer nozzle home
+How do you know a sketch is still open for editing in the top-right corner of the viewport?;The Exit Sketch and Cancel Sketch icons are showing;The screen turns solid yellow;All features disappear permanently;The file extension changes to .STEP
+What happens if you try to drag a BLACK fully defined sketch line?;It will not move because its size and position are locked;It stretches freely in any direction;It turns into a 3D solid;It deletes itself automatically
+What happens when you drag a BLUE under-defined sketch endpoint?;It moves freely because dimensions or relations are missing;SolidWorks crashes;It turns the whole part hollow;It automatically adds a fillet
+Which bottom-right bar shows your active unit system like MMGS or IPS?;Status Bar;CommandManager;FeatureManager;View Cube
+What does MMGS stand for in SolidWorks document units?;Millimeter, Gram, Second;Meter, Mile, Gram, Size;Mini Model Grid System;Manual Mesh Geometry Scale
