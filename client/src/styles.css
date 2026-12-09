@@ -974,3 +974,124 @@ canvas#game-canvas {
   color: var(--amber);
   letter-spacing: 0.08em;
 }
+
+/* Keybinds Menu Modal */
+#keybinds-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(4, 7, 15, 0.84);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.kb-card {
+  width: min(760px, 95vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  background: rgba(9, 14, 28, 0.96);
+  border: 1px solid rgba(0, 229, 255, 0.45);
+  border-radius: 18px;
+  padding: 22px 24px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72);
+}
+.kb-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+}
+.kb-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #f8fafc;
+}
+.kb-hint {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--cyan);
+}
+.kb-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.kb-group-title {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--amber);
+  margin-bottom: 8px;
+}
+.kb-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px 14px;
+}
+@media (max-width: 620px) {
+  .kb-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.kb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.kb-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.kb-key-btn {
+  min-width: 84px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  background: rgba(5, 8, 17, 0.9);
+  color: var(--cyan);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.kb-key-btn:hover {
+  border-color: var(--cyan);
+  background: rgba(0, 229, 255, 0.14);
+}
+.kb-key-btn.listening {
+  border-color: var(--amber);
+  background: rgba(255, 171, 0, 0.18);
+  color: var(--amber);
+  animation: kb-pulse 0.85s ease-in-out infinite;
+}
+@keyframes kb-pulse {
+  0%, 100% { box-shadow: 0 0 0 rgba(255, 171, 0, 0.25); }
+  50% { box-shadow: 0 0 14px rgba(255, 171, 0, 0.65); }
+}
+.kb-footer {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}

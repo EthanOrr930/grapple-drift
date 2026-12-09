@@ -7,11 +7,24 @@ import {
   WeaponId,
 } from '../../shared/lexiconData';
 import {
+  carveAsteroidSphere,
   generateWorldData,
+  isInsideAtriumSafeDome,
   sampleWorldField,
   sampleWorldNormal,
 } from '../../shared/worldGen';
 import type { LexiconRoomState } from '../../shared/schema/LexiconState';
+import {
+  KeybindAction,
+  KeybindSettings,
+  KEYBIND_GROUPS,
+  formatBindCode,
+  loadKeybindSettings,
+  mouseButtonToCode,
+  resetKeybindSettings,
+  saveKeybindSettings,
+  setActionBind,
+} from './input/keybinds';
 import { Assets } from './assets/assetLoader';
 import { AudioFX } from './audio/soundEngine';
 import { PostProcessingPipeline } from './postprocessing/pipeline';
@@ -138,6 +151,43 @@ const remotePlayers = new Map<string, RemotePlayerAvatar>();
 
 const tracers: Array<{ line: THREE.Line; life: number }> = [];
 const particles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
+interface DepositExplosionShard {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+}
+interface DepositExplosion {
+  shards: DepositExplosionShard[];
+  ring: THREE.Mesh;
+  flash: THREE.Mesh;
+  light: THREE.PointLight;
+  age: number;
+  maxAge: number;
+  geometries: THREE.BufferGeometry[];
+  materials: THREE.Material[];
+}
+const depositExplosions: DepositExplosion[] = [];
+
+let keybindSettings: KeybindSettings = loadKeybindSettings();
+let listeningBindAction: KeybindAction | null = null;
+let keybindsOpen = false;
+let skipNextKbClick = false;
+
+function isKeybindMatch(action: KeybindAction, code: string): boolean {
+  const bound = keybindSettings.binds[action];
+  if (code === bound) return true;
+  if (bound === 'ShiftLeft' && code === 'ShiftRight') return true;
+  if (bound === 'ShiftRight' && code === 'ShiftLeft') return true;
+  return false;
+}
+
+function isActionDown(action: KeybindAction): boolean {
+  const bound = keybindSettings.binds[action];
+  if (keys.has(bound)) return true;
+  if (bound === 'ShiftLeft' && keys.has('ShiftRight')) return true;
+  if (bound === 'ShiftRight' && keys.has('ShiftLeft')) return true;
+  return false;
+}
 
 let room: Room<LexiconRoomState> | null = null;
 let selectedAvatar = Math.floor(Math.random() * AVATAR_STYLES.length);
@@ -168,6 +218,7 @@ const BEAM_MAX_FUEL = 10.0;
 let beamFiring = false;
 let beamFocus = 0.0;
 let beamHitTimer = 0.0;
+let beamCarveTimer = 0.0;
 let beamSyncTimer = 0.0;
 let sentinelGraceUntil = 0;
 
@@ -269,7 +320,7 @@ function initSkinPreview() {
 // Local Player Physics & Combat State
 // ---------------------------------------------------------------------------
 const player = {
-  pos: new THREE.Vector3(0, -9.5, 14),
+  pos: new THREE.Vector3(0, -9.5, 7.2),
   vel: new THREE.Vector3(),
   yaw: 0,
   pitch: 0,
@@ -409,6 +460,85 @@ function spawnImpactParticles(pos: THREE.Vector3, colorHex: number, count = 8) {
   }
 }
 
+function spawnDepositExplosion(pos: THREE.Vector3, points: number, colorHex: string, burstScale = 2) {
+  const primaryNum = parseInt(colorHex.replace('#', ''), 16) || 0xffab00;
+  const coinGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.055, 8);
+  const sparkGeo = new THREE.OctahedronGeometry(0.13, 0);
+  const goldMat = new THREE.MeshBasicMaterial({ color: 0xffd54f });
+  const mintMat = new THREE.MeshBasicMaterial({ color: 0x00e676 });
+  const cyanMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff });
+  const primaryMat = new THREE.MeshBasicMaterial({ color: primaryNum });
+  const shardMats = [goldMat, mintMat, cyanMat, primaryMat];
+
+  const shards: DepositExplosionShard[] = [];
+  const total = Math.max(12, burstScale * 8);
+  for (let i = 0; i < total; i++) {
+    const isCoin = i % 2 === 0;
+    const mat = shardMats[i % shardMats.length];
+    const mesh = new THREE.Mesh(isCoin ? coinGeo : sparkGeo, mat);
+    mesh.position.copy(pos);
+    mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+    scene.add(mesh);
+
+    const theta = Math.random() * Math.PI * 2;
+    const speed = (6 + Math.random() * 11) * (burstScale >= 4 ? 1.25 : 1.0);
+    shards.push({
+      mesh,
+      vel: new THREE.Vector3(
+        Math.cos(theta) * speed,
+        6 + Math.random() * 12,
+        Math.sin(theta) * speed
+      ),
+      rotVel: new THREE.Vector3(
+        (Math.random() - 0.5) * 12,
+        (Math.random() - 0.5) * 12,
+        (Math.random() - 0.5) * 12
+      ),
+    });
+  }
+
+  const ringGeo = new THREE.TorusGeometry(1.0, 0.085, 10, 32);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: primaryNum,
+    transparent: true,
+    opacity: 0.9,
+    side: THREE.DoubleSide,
+  });
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  ring.position.copy(pos);
+  ring.rotation.x = Math.PI / 2;
+  scene.add(ring);
+
+  const flashGeo = new THREE.SphereGeometry(1.0, 16, 12);
+  const flashMat = new THREE.MeshBasicMaterial({
+    color: primaryNum,
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const flash = new THREE.Mesh(flashGeo, flashMat);
+  flash.position.copy(pos);
+  scene.add(flash);
+
+  const light = new THREE.PointLight(primaryNum, 7.5, 28);
+  light.position.copy(pos);
+  scene.add(light);
+
+  depositExplosions.push({
+    shards,
+    ring,
+    flash,
+    light,
+    age: 0,
+    maxAge: 0.95,
+    geometries: [coinGeo, sparkGeo, ringGeo, flashGeo],
+    materials: [...shardMats, ringMat, flashMat],
+  });
+
+  spawnDamagePopup(pos.clone().add(new THREE.Vector3(0, 1.8, 0)), `+${points} PTS`, colorHex);
+}
+
 // ---------------------------------------------------------------------------
 // World Building (Deterministic from seed)
 // ---------------------------------------------------------------------------
@@ -445,6 +575,15 @@ function buildArenaFromSeed(seed: number) {
   practiceTarget = fixtures.practiceTarget;
 
   crystalMeshes = buildEnvironmentalDetails(worldGroup, asteroids, animatedProps, seed);
+}
+
+function applyAsteroidCarve(astIndex: number, wx: number, wy: number, wz: number, radius: number) {
+  const a = asteroids[astIndex];
+  if (!a || a.isCenter) return;
+  if (!carveAsteroidSphere(a, wx, wy, wz, radius)) return;
+  const newGeo = buildMarchingCubesGeometry(a.field, a.N, a.voxelSize, a.center);
+  a.mesh.geometry.dispose();
+  a.mesh.geometry = newGeo;
 }
 
 function startGauntletMode() {
@@ -570,6 +709,7 @@ function fireWeapon() {
     });
     remotePlayers.forEach((rp) => {
       if (!rp.group.visible) return;
+      rp.group.updateMatrixWorld(true);
       if (rp.sentinelHitbox.visible) castTargets.push(rp.sentinelHitbox);
       else castTargets.push(rp.headHitbox, rp.bodyHitbox);
     });
@@ -580,26 +720,38 @@ function fireWeapon() {
     });
   }
 
+  const rightVec = new THREE.Vector3().crossVectors(baseDir, new THREE.Vector3(0, 1, 0));
+  if (rightVec.lengthSq() < 1e-6) rightVec.set(1, 0, 0);
+  else rightVec.normalize();
+
   for (let p = 0; p < w.pellets; p++) {
+    const isTwin = w.id === 'twin' && w.pellets === 2;
+    const lateral = isTwin ? (p === 0 ? -0.11 : 0.11) : 0;
+    const shotOrigin = isTwin ? origin.clone().addScaledVector(rightVec, lateral) : origin;
+    const shotMuzzle = isTwin ? muzzlePos.clone().addScaledVector(rightVec, lateral * 0.75) : muzzlePos;
+
     const dir = baseDir.clone();
     dir.x += (Math.random() - 0.5) * w.spread * 2;
     dir.y += (Math.random() - 0.5) * w.spread * 2;
     dir.z += (Math.random() - 0.5) * w.spread * 2;
     dir.normalize();
 
-    const rc = new THREE.Raycaster(origin, dir, 0.2, 260);
+    const rc = new THREE.Raycaster(shotOrigin, dir, 0.05, 260);
     const hits = rc.intersectObjects(castTargets, false);
-    const endPt = hits.length > 0 ? hits[0].point : origin.clone().addScaledVector(dir, 140);
+    const playerHit = hits.find((h) => h.object.userData?.isRemotePlayer);
+    const asteroidDist = hits.find((h) => h.object.userData?.isAsteroid)?.distance ?? Infinity;
+    const primaryHit = playerHit && playerHit.distance < asteroidDist ? playerHit : hits[0];
+    const endPt = primaryHit ? primaryHit.point : shotOrigin.clone().addScaledVector(dir, 140);
 
-    spawnTracer(muzzlePos, endPt, w.tracerColor);
+    spawnTracer(shotMuzzle, endPt, w.tracerColor);
     room?.send('fire_fx', {
-      sx: muzzlePos.x, sy: muzzlePos.y, sz: muzzlePos.z,
+      sx: shotMuzzle.x, sy: shotMuzzle.y, sz: shotMuzzle.z,
       ex: endPt.x, ey: endPt.y, ez: endPt.z,
       color: w.tracerColor,
     });
 
-    if (hits.length > 0) {
-      const hitObj = hits[0].object;
+    if (primaryHit) {
+      const hitObj = primaryHit.object;
       const ud = hitObj.userData;
       spawnImpactParticles(endPt, w.tracerColor, 6);
 
@@ -675,13 +827,13 @@ function stepPhysics(dt: number) {
   const fwd = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
   const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
 
-  if (keys.has('KeyW')) moveDir.add(fwd);
-  if (keys.has('KeyS')) moveDir.sub(fwd);
-  if (keys.has('KeyD')) moveDir.add(right);
-  if (keys.has('KeyA')) moveDir.sub(right);
+  if (isActionDown('moveForward')) moveDir.add(fwd);
+  if (isActionDown('moveBack')) moveDir.sub(fwd);
+  if (isActionDown('moveRight')) moveDir.add(right);
+  if (isActionDown('moveLeft')) moveDir.sub(right);
   if (moveDir.lengthSq() > 0) moveDir.normalize();
 
-  const sprinting = keys.has('ShiftLeft') || keys.has('ShiftRight');
+  const sprinting = isActionDown('sprint');
   const maxSpeed = (sprinting ? 23.0 : 15.5) * (isSurge ? 1.25 : 1.0);
   const accel = player.grounded ? 95.0 : 42.0;
 
@@ -702,7 +854,7 @@ function stepPhysics(dt: number) {
   }
 
   // Gravity & Fast Fall
-  const fastFall = keys.has('KeyC');
+  const fastFall = isActionDown('fastFall');
   player.vel.y -= (fastFall ? 52.0 : 28.0) * dt;
 
   // Coyote Jump + Double Jump (recharged on landing)
@@ -713,7 +865,7 @@ function stepPhysics(dt: number) {
     player.coyoteTimer = Math.max(0, player.coyoteTimer - dt);
   }
 
-  const jumpDown = keys.has('Space');
+  const jumpDown = isActionDown('jump');
   if (jumpDown && !player.jumpHeld) {
     if (player.coyoteTimer > 0) {
       player.vel.y = 14.5;
@@ -807,7 +959,7 @@ function stepPhysics(dt: number) {
     } else if (!isLocalRespawning()) {
       localRespawnUntil = Date.now() + 5000;
       localRespawnReason = 'VOID DRIFT — TOKEN RETURNED TO SPAWN';
-      localRespawnTarget = 'RANDOM ASTEROID';
+      localRespawnTarget = 'MAIN ASTEROID (ATRIUM)';
       localRespawnIsRoundEnd = false;
       isSpectating = false;
       stopSentinelBeam();
@@ -850,10 +1002,44 @@ async function connectLAN() {
   room.onMessage('world_rebuilt', (data: { seed: number }) => {
     if (gameMode === 'ctf') {
       buildArenaFromSeed(data.seed);
-      player.pos.set(0, -9.5, 14);
+      player.pos.set(0, -9.5, 7.2);
       player.vel.set(0, 0, 0);
       stopGrapple();
       showBanner(`NEW SECTOR SEED: ${data.seed}`, '#00e5ff', 2.6);
+    }
+  });
+
+  room.onMessage('asteroid_carve', (d: { astIndex: number; x: number; y: number; z: number; r: number }) => {
+    if (gameMode === 'ctf') {
+      applyAsteroidCarve(d.astIndex, d.x, d.y, d.z, d.r);
+    }
+  });
+
+  room.onMessage(
+    'asteroid_carves_sync',
+    (d: { carves: Array<{ astIndex: number; x: number; y: number; z: number; r: number }> }) => {
+      if (gameMode !== 'ctf' || !Array.isArray(d?.carves)) return;
+      const dirty = new Set<number>();
+      for (const c of d.carves) {
+        const a = asteroids[c.astIndex];
+        if (!a || a.isCenter) continue;
+        if (carveAsteroidSphere(a, c.x, c.y, c.z, c.r)) {
+          dirty.add(c.astIndex);
+        }
+      }
+      dirty.forEach((idx) => {
+        const a = asteroids[idx];
+        if (!a) return;
+        const newGeo = buildMarchingCubesGeometry(a.field, a.N, a.voxelSize, a.center);
+        a.mesh.geometry.dispose();
+        a.mesh.geometry = newGeo;
+      });
+    }
+  );
+
+  room.onMessage('asteroids_reset', (d: { seed: number }) => {
+    if (gameMode === 'ctf') {
+      buildArenaFromSeed(d.seed);
     }
   });
 
@@ -901,6 +1087,12 @@ async function connectLAN() {
       totalPlayers: number;
     }) => {
       AudioFX.capture(d.isOptimal || Boolean(d.upgraded));
+      spawnDepositExplosion(
+        new THREE.Vector3(0, -10.5, 0),
+        d.points,
+        d.isOptimal ? '#00e676' : '#ffab00',
+        d.isOptimal ? 4 : 2
+      );
       spectateExtractedCount = d.extractedCount;
       spectateTotalPlayers = d.totalPlayers;
       let msg: string;
@@ -1009,7 +1201,7 @@ async function connectLAN() {
     (d: { reason: string; respawnSeconds?: number; spawnTarget?: string; isRoundEnd?: boolean }) => {
       localRespawnUntil = Date.now() + (d.respawnSeconds || 5) * 1000;
       localRespawnReason = d.reason || 'ELIMINATED';
-      localRespawnTarget = d.spawnTarget || 'RANDOM ASTEROID';
+      localRespawnTarget = d.spawnTarget || 'MAIN ASTEROID (ATRIUM)';
       localRespawnIsRoundEnd = Boolean(d.isRoundEnd);
       isSpectating = false;
       sentinelGraceUntil = 0;
@@ -1243,7 +1435,7 @@ async function connectLAN() {
     state.players.forEach((p, id) => {
       totCount++;
       if (p.extractedWord) extCount++;
-      const alive = p.hp > 0 && p.respawnUntil <= now;
+      const alive = p.hp > 0 && p.respawnUntil === 0;
       sbRows.push({
         name: p.name,
         colorHex: p.colorHex,
@@ -1373,7 +1565,6 @@ function updatePersonTracker() {
 
   const sinY = Math.sin(player.yaw);
   const cosY = Math.cos(player.yaw);
-  const nowTracker = Date.now();
   const targets: Array<{
     name: string;
     colorHex: string;
@@ -1387,7 +1578,7 @@ function updatePersonTracker() {
   }> = [];
 
   room.state.players.forEach((p, id) => {
-    if (id === room!.sessionId || p.hp <= 0 || p.respawnUntil > nowTracker) return;
+    if (id === room!.sessionId || p.hp <= 0 || p.respawnUntil > 0) return;
     const rp = remotePlayers.get(id);
     const tx = rp ? rp.group.position.x : p.x;
     const ty = rp ? rp.group.position.y : p.y;
@@ -1561,10 +1752,7 @@ function updateHUD() {
     }
   }
   const inSafeDome =
-    gameMode === 'ctf' &&
-    Math.hypot(player.pos.x, player.pos.z) < 19.5 &&
-    player.pos.y > -16 &&
-    player.pos.y < 14;
+    gameMode === 'ctf' && isInsideAtriumSafeDome(player.pos.x, player.pos.y, player.pos.z);
   const zoneEl = document.getElementById('zone-pill')!;
   zoneEl.textContent =
     gameMode === 'gauntlet'
@@ -1595,7 +1783,7 @@ function updateHUD() {
       document.getElementById('respawn-reason')!.textContent = localRespawnReason || 'ELIMINATED';
       const rem = Math.max(0, (localRespawnUntil - Date.now()) / 1000);
       document.getElementById('respawn-timer')!.textContent = `RESPAWNING IN ${rem.toFixed(1)}s`;
-      document.getElementById('respawn-target')!.textContent = `SPAWNING IN ${localRespawnTarget || 'RANDOM ASTEROID'}`;
+      document.getElementById('respawn-target')!.textContent = `SPAWNING IN ${localRespawnTarget || 'MAIN ASTEROID (ATRIUM)'}`;
     } else {
       respawnEl.style.display = 'none';
     }
@@ -1631,7 +1819,9 @@ function updateHUD() {
   // Grapple pip
   const gPip = document.getElementById('grapple-pip')!;
   gPip.classList.toggle('active', player.grapple.active);
-  gPip.textContent = player.grapple.active ? 'GRAPPLE LOCKED' : 'GRAPPLE [RMB] READY';
+  gPip.textContent = player.grapple.active
+    ? 'GRAPPLE LOCKED'
+    : `GRAPPLE [${formatBindCode(keybindSettings.binds.grapple)}] READY`;
 
   // Buff badges
   const now = Date.now();
@@ -1662,7 +1852,7 @@ function updateHUD() {
     tokWord.style.color = player.carriedColor || '#ffab00';
     tokSub.textContent = localExtractedWord
       ? `BEST LOCKED: "${localExtractedWord.toUpperCase()}" (${Math.round(localExtractedFit * 100)}%) · ATRIUM TO UPGRADE`
-      : 'FLY INTO CENTRAL ATRIUM RING TO LOCK · [Q/G] DROP';
+      : `FLY INTO CENTRAL ATRIUM RING TO LOCK · [${formatBindCode(keybindSettings.binds.dropToken)}] DROP`;
   } else if (localExtractedWord) {
     retArrow.style.display = 'none';
     tokWord.textContent = `BEST LOCKED: "${localExtractedWord.toUpperCase()}" (${Math.round(localExtractedFit * 100)}%)`;
@@ -1696,7 +1886,7 @@ function updateHUD() {
     document.getElementById('weapon-name')!.textContent = 'PRISM DEATH RAY';
     (document.getElementById('weapon-name') as HTMLElement).style.color = '#ff2a85';
     document.getElementById('weapon-ammo')!.textContent = `${beamFuel.toFixed(1)}s / 10s`;
-    document.getElementById('weapon-timer')!.textContent = '[LMB] FIRE · [RELEASE] SAVE FUEL';
+    document.getElementById('weapon-timer')!.textContent = `[${formatBindCode(keybindSettings.binds.fire)}] FIRE · [RELEASE] SAVE FUEL`;
   } else {
     smEl.style.display = 'none';
     const w = WEAPONS[player.weaponId];
@@ -1705,10 +1895,12 @@ function updateHUD() {
     document.getElementById('weapon-ammo')!.textContent = player.reloading
       ? 'RELOADING...'
       : `${player.ammo} / ${w.magSize}`;
+    const swapKey = formatBindCode(keybindSettings.binds.swapWeapon);
     const swapHint = player.specialWeaponId
-      ? `[SCROLL/ARROWS] SWAP (${player.weaponId === 'pulse' ? WEAPONS[player.specialWeaponId].name : 'PULSE'})`
+      ? `[${keybindSettings.scrollWheelSwap ? `SCROLL/${swapKey}` : swapKey}] SWAP (${player.weaponId === 'pulse' ? WEAPONS[player.specialWeaponId].name : 'PULSE'})`
       : '';
-    const zoomHint = w.hasScope ? '[HOLD Z] 2X SCOPE' : '[HOLD Z] 2X ZOOM';
+    const zoomKey = formatBindCode(keybindSettings.binds.zoom);
+    const zoomHint = w.hasScope ? `[HOLD ${zoomKey}] 2X SCOPE` : `[HOLD ${zoomKey}] 2X ZOOM`;
     document.getElementById('weapon-timer')!.textContent = swapHint ? `${swapHint} · ${zoomHint}` : zoomHint;
   }
 
@@ -1821,55 +2013,101 @@ function initUI() {
     muteBtn.textContent = `AUDIO: ${AudioFX.muted ? 'OFF' : 'ON'}`;
   };
 
-  document.addEventListener('pointerlockchange', () => {
-    pointerLocked = document.pointerLockElement === canvas;
-    if (!pointerLocked) {
-      mouseDownLeft = false;
-      if (beamFiring) stopSentinelBeam();
-      zoomAmount = 0;
-      stopGrapple();
-      document.getElementById('overlay')!.classList.remove('hidden');
+  const controlsSummaryEl = document.getElementById('controls-summary');
+  const updateControlsSummary = () => {
+    if (!controlsSummaryEl) return;
+    const b = keybindSettings.binds;
+    const moveStr = `${formatBindCode(b.moveForward)}${formatBindCode(b.moveLeft)}${formatBindCode(b.moveBack)}${formatBindCode(b.moveRight)}`;
+    const swapStr = keybindSettings.scrollWheelSwap
+      ? `SCROLL/${formatBindCode(b.swapWeapon)}`
+      : formatBindCode(b.swapWeapon);
+    controlsSummaryEl.innerHTML =
+      `<strong>CONTROLS:</strong> <span>${moveStr}</span> Move · <span>${formatBindCode(b.jump)}</span> Jump · <span>${formatBindCode(b.fastFall)}</span> Fast-Fall · <span>${formatBindCode(b.grapple)} / ${formatBindCode(b.grappleAlt)}</span> Grapple · <span>${formatBindCode(b.fire)}</span> Shoot · <span>${formatBindCode(b.zoom)}</span> 2x Zoom · <span>${swapStr}</span> Swap Weapon · <span>${formatBindCode(b.dropToken)}</span> Drop Token · <span>${formatBindCode(b.reload)}</span> Reload · <span>${formatBindCode(b.flashlight)}</span> Light · <span>${formatBindCode(b.scoreboard)}</span> Scores`;
+  };
+  updateControlsSummary();
+
+  const kbOverlay = document.getElementById('keybinds-overlay');
+  const kbSectionsEl = document.getElementById('kb-sections');
+  const kbScrollBtn = document.getElementById('btn-kb-scroll') as HTMLButtonElement | null;
+
+  const renderKeybindsModal = () => {
+    if (!kbSectionsEl) return;
+    kbSectionsEl.innerHTML = KEYBIND_GROUPS.map((grp) => {
+      const rows = grp.items
+        .map((it) => {
+          const isListening = listeningBindAction === it.action;
+          const badge = isListening ? 'PRESS KEY...' : formatBindCode(keybindSettings.binds[it.action]);
+          return (
+            `<div class="kb-row">` +
+            `<span class="kb-label">${it.label}</span>` +
+            `<button type="button" class="kb-key-btn${isListening ? ' listening' : ''}" data-action="${it.action}">${badge}</button>` +
+            `</div>`
+          );
+        })
+        .join('');
+      return `<div><div class="kb-group-title">${grp.title}</div><div class="kb-grid">${rows}</div></div>`;
+    }).join('');
+
+    kbSectionsEl.querySelectorAll<HTMLButtonElement>('.kb-key-btn').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const act = btn.dataset.action as KeybindAction | undefined;
+        if (!act) return;
+        listeningBindAction = listeningBindAction === act ? null : act;
+        renderKeybindsModal();
+      };
+    });
+
+    if (kbScrollBtn) {
+      kbScrollBtn.textContent = `SCROLL WHEEL SWAP: ${keybindSettings.scrollWheelSwap ? 'ON' : 'OFF'}`;
     }
+  };
+
+  const openKeybindsModal = () => {
+    if (!kbOverlay) return;
+    keybindsOpen = true;
+    listeningBindAction = null;
+    kbOverlay.style.display = 'flex';
+    renderKeybindsModal();
+  };
+
+  const closeKeybindsModal = () => {
+    keybindsOpen = false;
+    listeningBindAction = null;
+    skipNextKbClick = false;
+    if (kbOverlay) kbOverlay.style.display = 'none';
+    updateControlsSummary();
+  };
+
+  document.getElementById('btn-keybinds')?.addEventListener('click', openKeybindsModal);
+  document.getElementById('btn-kb-close')?.addEventListener('click', closeKeybindsModal);
+  kbOverlay?.addEventListener('click', (e) => {
+    if (e.target === kbOverlay && !listeningBindAction) closeKeybindsModal();
+  });
+  kbScrollBtn?.addEventListener('click', () => {
+    keybindSettings.scrollWheelSwap = !keybindSettings.scrollWheelSwap;
+    saveKeybindSettings(keybindSettings);
+    renderKeybindsModal();
+    updateControlsSummary();
+  });
+  document.getElementById('btn-kb-reset')?.addEventListener('click', () => {
+    keybindSettings = resetKeybindSettings();
+    listeningBindAction = null;
+    renderKeybindsModal();
+    updateControlsSummary();
   });
 
-  document.addEventListener('mousemove', (e) => {
-    if (!pointerLocked) return;
-    const sens = 0.0022 / (1 + zoomAmount);
-    player.yaw -= e.movementX * sens;
-    player.pitch = Math.max(-Math.PI * 0.48, Math.min(Math.PI * 0.48, player.pitch - e.movementY * sens));
-  });
-
-  canvas.addEventListener('mousedown', (e) => {
-    if (!pointerLocked) {
-      if (roomPhase === 'playing' || gameMode === 'gauntlet') {
-        canvas.requestPointerLock();
+  window.addEventListener(
+    'click',
+    (e) => {
+      if (skipNextKbClick) {
+        skipNextKbClick = false;
+        e.preventDefault();
+        e.stopPropagation();
       }
-      return;
-    }
-    if (isLocalRespawning()) return;
-    if (isSpectating) {
-      if (e.button === 0 && beamFuel > 0) {
-        beamFiring = true;
-      }
-      return;
-    }
-    if (e.button === 0) {
-      mouseDownLeft = true;
-      fireWeapon();
-    } else if (e.button === 2) {
-      tryStartGrapple();
-    }
-  });
-
-  window.addEventListener('mouseup', (e) => {
-    if (e.button === 0) {
-      mouseDownLeft = false;
-      if (beamFiring) stopSentinelBeam();
-    }
-    if (e.button === 2) stopGrapple();
-  });
-
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    },
+    true
+  );
 
   const switchLoadout = () => {
     if (!pointerLocked || isSpectating || isLocalRespawning() || !player.specialWeaponId) return;
@@ -1882,9 +2120,130 @@ function initUI() {
     room?.send('switch_weapon', { weaponId: next });
   };
 
+  const handleBindDown = (code: string, evt?: KeyboardEvent) => {
+    if (isKeybindMatch('scoreboard', code)) {
+      evt?.preventDefault();
+      document.getElementById('scoreboard')!.classList.add('show');
+    }
+    if (!pointerLocked || isLocalRespawning()) return;
+    if (isSpectating) {
+      if (isKeybindMatch('fire', code) && beamFuel > 0) {
+        mouseDownLeft = true;
+        beamFiring = true;
+      }
+      return;
+    }
+    if (isKeybindMatch('fire', code)) {
+      mouseDownLeft = true;
+      fireWeapon();
+    }
+    if (isKeybindMatch('grapple', code) || isKeybindMatch('grappleAlt', code)) tryStartGrapple();
+    if (isKeybindMatch('reload', code)) startReload();
+    if (isKeybindMatch('flashlight', code)) player.flashlightOn = !player.flashlightOn;
+    if (isKeybindMatch('swapWeapon', code)) {
+      evt?.preventDefault();
+      switchLoadout();
+    } else if (
+      evt &&
+      (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown') &&
+      !Object.values(keybindSettings.binds).includes(code)
+    ) {
+      evt.preventDefault();
+      switchLoadout();
+    }
+    if (isKeybindMatch('dropToken', code) && player.carriedWord) {
+      room?.send('drop_token', { x: player.pos.x, y: player.pos.y, z: player.pos.z });
+    }
+  };
+
+  const handleBindUp = (code: string) => {
+    if (isKeybindMatch('scoreboard', code)) {
+      document.getElementById('scoreboard')!.classList.remove('show');
+    }
+    if (isKeybindMatch('fire', code)) {
+      mouseDownLeft = false;
+      if (beamFiring) stopSentinelBeam();
+    }
+    if (
+      (isKeybindMatch('grapple', code) || isKeybindMatch('grappleAlt', code)) &&
+      !isActionDown('grapple') &&
+      !isActionDown('grappleAlt')
+    ) {
+      stopGrapple();
+    }
+  };
+
+  document.addEventListener('pointerlockchange', () => {
+    pointerLocked = document.pointerLockElement === canvas;
+    if (!pointerLocked) {
+      keys.clear();
+      mouseDownLeft = false;
+      if (beamFiring) stopSentinelBeam();
+      zoomAmount = 0;
+      stopGrapple();
+      document.getElementById('scoreboard')!.classList.remove('show');
+      document.getElementById('overlay')!.classList.remove('hidden');
+    }
+  });
+
+  window.addEventListener('blur', () => {
+    keys.clear();
+    mouseDownLeft = false;
+    if (beamFiring) stopSentinelBeam();
+    zoomAmount = 0;
+    stopGrapple();
+    document.getElementById('scoreboard')!.classList.remove('show');
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (!pointerLocked) return;
+    const sens = 0.0022 / (1 + zoomAmount);
+    player.yaw -= e.movementX * sens;
+    player.pitch = Math.max(-Math.PI * 0.48, Math.min(Math.PI * 0.48, player.pitch - e.movementY * sens));
+  });
+
+  window.addEventListener('mousedown', (e) => {
+    if (keybindsOpen && listeningBindAction) {
+      e.preventDefault();
+      e.stopPropagation();
+      setActionBind(keybindSettings, listeningBindAction, mouseButtonToCode(e.button));
+      listeningBindAction = null;
+      skipNextKbClick = true;
+      renderKeybindsModal();
+      updateControlsSummary();
+      return;
+    }
+  });
+
+  canvas.addEventListener('mousedown', (e) => {
+    if (keybindsOpen) return;
+    if (!pointerLocked) {
+      if (roomPhase === 'playing' || gameMode === 'gauntlet') {
+        canvas.requestPointerLock();
+      }
+      return;
+    }
+    const code = mouseButtonToCode(e.button);
+    keys.add(code);
+    handleBindDown(code);
+  });
+
+  window.addEventListener('mouseup', (e) => {
+    const code = mouseButtonToCode(e.button);
+    keys.delete(code);
+    handleBindUp(code);
+  });
+
+  window.addEventListener('contextmenu', (e) => {
+    if (e.target === canvas || (keybindsOpen && listeningBindAction)) {
+      e.preventDefault();
+    }
+  });
+
   window.addEventListener(
     'wheel',
     (e) => {
+      if (keybindsOpen || !keybindSettings.scrollWheelSwap) return;
       if (!pointerLocked || isSpectating || isLocalRespawning() || !player.specialWeaponId) return;
       if (Math.abs(e.deltaY) > 0) switchLoadout();
     },
@@ -1892,31 +2251,34 @@ function initUI() {
   );
 
   window.addEventListener('keydown', (e) => {
+    if (keybindsOpen) {
+      if (listeningBindAction) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.code !== 'Escape') {
+          setActionBind(keybindSettings, listeningBindAction, e.code);
+        }
+        listeningBindAction = null;
+        renderKeybindsModal();
+        updateControlsSummary();
+      } else if (e.code === 'Escape') {
+        closeKeybindsModal();
+      }
+      return;
+    }
+    if (
+      document.activeElement &&
+      (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')
+    ) {
+      return;
+    }
     keys.add(e.code);
-    if (e.code === 'Tab') {
-      e.preventDefault();
-      document.getElementById('scoreboard')!.classList.add('show');
-    }
-    if (!pointerLocked || isLocalRespawning()) return;
-    if (isSpectating) return;
-    if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
-      e.preventDefault();
-      switchLoadout();
-    }
-    if (e.code === 'KeyE') tryStartGrapple();
-    if (e.code === 'KeyR') startReload();
-    if (e.code === 'KeyF') player.flashlightOn = !player.flashlightOn;
-    if ((e.code === 'KeyQ' || e.code === 'KeyG') && player.carriedWord) {
-      room?.send('drop_token', { x: player.pos.x, y: player.pos.y, z: player.pos.z });
-    }
+    handleBindDown(e.code, e);
   });
 
   window.addEventListener('keyup', (e) => {
     keys.delete(e.code);
-    if (e.code === 'Tab') {
-      document.getElementById('scoreboard')!.classList.remove('show');
-    }
-    if (e.code === 'KeyE') stopGrapple();
+    handleBindUp(e.code);
   });
 
   window.addEventListener('resize', () => {
@@ -1962,15 +2324,15 @@ function animate() {
       const fwd = getForwardVector();
       const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
       const fly = new THREE.Vector3();
-      if (keys.has('KeyW')) fly.add(fwd);
-      if (keys.has('KeyS')) fly.sub(fwd);
-      if (keys.has('KeyD')) fly.add(right);
-      if (keys.has('KeyA')) fly.sub(right);
-      if (keys.has('Space')) fly.y += 1;
-      if (keys.has('KeyC')) fly.y -= 1;
+      if (isActionDown('moveForward')) fly.add(fwd);
+      if (isActionDown('moveBack')) fly.sub(fwd);
+      if (isActionDown('moveRight')) fly.add(right);
+      if (isActionDown('moveLeft')) fly.sub(right);
+      if (isActionDown('jump')) fly.y += 1;
+      if (isActionDown('fastFall')) fly.y -= 1;
       if (fly.lengthSq() > 0) fly.normalize();
 
-      const flySpeed = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 36.0 : 22.0;
+      const flySpeed = isActionDown('sprint') ? 36.0 : 22.0;
       player.vel.lerp(fly.multiplyScalar(flySpeed), Math.min(1, dt * 10));
 
       // Last Prism Death Ray firing, recoil, focus, and hitscan damage (10s savable fuel)
@@ -1984,6 +2346,7 @@ function animate() {
         const rcTargets: THREE.Object3D[] = asteroids.map((a) => a.mesh);
         remotePlayers.forEach((rp) => {
           if (!rp.group.visible) return;
+          rp.group.updateMatrixWorld(true);
           if (rp.sentinelHitbox.visible) rcTargets.push(rp.sentinelHitbox);
           else rcTargets.push(rp.headHitbox, rp.bodyHitbox);
         });
@@ -2030,6 +2393,25 @@ function animate() {
             AudioFX.hit(false);
             room?.send('beam_hit', { targetId: hits[0].object.userData.playerId });
           }
+
+          beamCarveTimer -= dt;
+          if (hits.length > 0 && hits[0].object.userData?.isAsteroid && beamCarveTimer <= 0) {
+            const astIndex = asteroids.findIndex((a) => a.id === hits[0].object.userData?.asteroidId);
+            if (astIndex >= 1 && !asteroids[astIndex].isCenter) {
+              beamCarveTimer = 0.22;
+              const carvePos = endPt.clone().addScaledVector(fwd, 0.85);
+              applyAsteroidCarve(astIndex, carvePos.x, carvePos.y, carvePos.z, 3.2);
+              room?.send('carve_asteroid', {
+                astIndex,
+                x: +carvePos.x.toFixed(2),
+                y: +carvePos.y.toFixed(2),
+                z: +carvePos.z.toFixed(2),
+                r: 3.2,
+              });
+              spawnImpactParticles(endPt, 0xffab00, 4);
+            }
+          }
+
           if (Math.random() < 0.45) spawnImpactParticles(endPt, 0x00e5ff, 2);
         }
 
@@ -2097,8 +2479,8 @@ function animate() {
   sharedLightUniforms.uFlashDir.value.copy(getForwardVector());
   sharedLightUniforms.uFlashOn.value = !respawning && player.flashlightOn ? 1.0 : 0.0;
 
-  // Dynamic Speed FOV + Z-Key 2x Zoom + Scope Overlay
-  const wantZoom = keys.has('KeyZ') && pointerLocked && !isSpectating && !respawning && !player.reloading;
+  // Dynamic Speed FOV + 2x Zoom + Scope Overlay
+  const wantZoom = isActionDown('zoom') && pointerLocked && !isSpectating && !respawning && !player.reloading;
   zoomAmount += ((wantZoom ? 1 : 0) - zoomAmount) * Math.min(1, dt * 12);
   const zoomMult = 1 + zoomAmount;
   const baseFov = respawning
@@ -2126,6 +2508,7 @@ function animate() {
       const scopeTargets: THREE.Object3D[] = asteroids.map((a) => a.mesh);
       remotePlayers.forEach((rp) => {
         if (!rp.group.visible) return;
+        rp.group.updateMatrixWorld(true);
         if (rp.sentinelHitbox.visible) scopeTargets.push(rp.sentinelHitbox);
         else scopeTargets.push(rp.headHitbox, rp.bodyHitbox);
       });
@@ -2168,7 +2551,7 @@ function animate() {
     }
   }
 
-  if (mouseDownLeft && pointerLocked && !respawning && !isSpectating && WEAPONS[player.weaponId].autoFire) {
+  if ((mouseDownLeft || isActionDown('fire')) && pointerLocked && !respawning && !isSpectating && WEAPONS[player.weaponId].autoFire) {
     fireWeapon();
   }
 
@@ -2240,6 +2623,10 @@ function animate() {
       dv.orbitCenter.z + Math.sin(dv.currentAngle) * dv.orbitRadius
     );
     dv.group.lookAt(dv.orbitCenter);
+  });
+
+  remotePlayers.forEach((rp) => {
+    rp.tick(dt);
   });
 
   // Atrium Capture Ring check
@@ -2317,6 +2704,31 @@ function animate() {
     if (p.life <= 0) {
       scene.remove(p.mesh);
       particles.splice(i, 1);
+    }
+  }
+  for (let i = depositExplosions.length - 1; i >= 0; i--) {
+    const exp = depositExplosions[i];
+    exp.age += dt;
+    const t = Math.min(1, exp.age / exp.maxAge);
+    exp.ring.scale.setScalar(1 + t * 9.5);
+    (exp.ring.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - t) * 0.9);
+    exp.flash.scale.setScalar(0.6 + t * 5.2);
+    (exp.flash.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - t * 1.35) * 0.85);
+    exp.light.intensity = Math.max(0, (1 - t) * 7.5);
+    for (const sh of exp.shards) {
+      sh.vel.y -= 14 * dt;
+      sh.mesh.position.addScaledVector(sh.vel, dt);
+      sh.mesh.rotation.x += sh.rotVel.x * dt;
+      sh.mesh.rotation.y += sh.rotVel.y * dt;
+      sh.mesh.rotation.z += sh.rotVel.z * dt;
+      sh.mesh.scale.setScalar(Math.max(0.01, 1 - t * 0.85));
+    }
+    if (exp.age >= exp.maxAge) {
+      for (const sh of exp.shards) scene.remove(sh.mesh);
+      scene.remove(exp.ring, exp.flash, exp.light);
+      exp.geometries.forEach((g) => g.dispose());
+      exp.materials.forEach((m) => m.dispose());
+      depositExplosions.splice(i, 1);
     }
   }
 

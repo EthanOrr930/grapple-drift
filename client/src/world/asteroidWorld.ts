@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {
+  ATRIUM_SAFE_DOME_FLOOR_Y,
+  ATRIUM_SAFE_DOME_RADIUS,
   AsteroidFieldData,
   MC_EDGES,
   MC_TRI_TABLE,
@@ -409,31 +411,32 @@ export function buildAtriumFixtures(
   captureRingMesh.position.set(0, -11.35, 0);
   worldGroup.add(captureRingMesh);
 
-  // Atrium Immunity Safe Dome
+  // Atrium Immunity Safe Dome (9.5m hemisphere centered on floor ring)
   const domeMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(19.5, 28, 16),
+    new THREE.SphereGeometry(ATRIUM_SAFE_DOME_RADIUS, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.5),
     new THREE.MeshBasicMaterial({
       color: 0x00e5ff,
       transparent: true,
-      opacity: 0.06,
+      opacity: 0.09,
       wireframe: true,
+      side: THREE.DoubleSide,
       depthWrite: false,
     })
   );
-  domeMesh.position.set(0, -2.0, 0);
+  domeMesh.position.set(0, ATRIUM_SAFE_DOME_FLOOR_Y, 0);
   worldGroup.add(domeMesh);
 
   const domeFloorRing = new THREE.Mesh(
-    new THREE.RingGeometry(19.2, 19.65, 64),
+    new THREE.RingGeometry(ATRIUM_SAFE_DOME_RADIUS - 0.3, ATRIUM_SAFE_DOME_RADIUS + 0.15, 64),
     new THREE.MeshBasicMaterial({
       color: 0x00e5ff,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.65,
     })
   );
   domeFloorRing.rotation.x = -Math.PI / 2;
-  domeFloorRing.position.set(0, -11.42, 0);
+  domeFloorRing.position.set(0, ATRIUM_SAFE_DOME_FLOOR_Y, 0);
   worldGroup.add(domeFloorRing);
 
   const astroGroup = new THREE.Group();

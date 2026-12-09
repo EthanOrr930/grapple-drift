@@ -74,7 +74,7 @@
     <div id="respawn-overlay" style="display:none;">
       <div id="respawn-reason" class="respawn-reason">ELIMINATED</div>
       <div id="respawn-timer" class="respawn-timer">RESPAWNING IN 5.0s</div>
-      <div id="respawn-target" class="respawn-target">SPAWNING ON RANDOM ASTEROID</div>
+      <div id="respawn-target" class="respawn-target">SPAWNING IN MAIN ASTEROID (ATRIUM)</div>
     </div>
 
     <div id="scope-overlay" style="display:none;">
@@ -98,7 +98,7 @@
   </div>
 
   <div id="scoreboard">
-    <h3>LIVE LAN STANDINGS [TAB]</h3>
+    <h3 id="sb-title">LIVE LAN STANDINGS [TAB]</h3>
     <table class="sb-table">
       <thead>
         <tr>
@@ -152,6 +152,7 @@
           <button id="btn-reset-scores" class="btn" style="display:none;">RESET SCORES</button>
           <button id="btn-bloom" class="btn">BLOOM: ON</button>
           <button id="btn-mute" class="btn">AUDIO: ON</button>
+          <button id="btn-keybinds" class="btn">KEYBINDS</button>
         </div>
       </div>
 
@@ -159,12 +160,29 @@
         <div class="brand-tag" style="margin-bottom:0;">CLASSROOM LAN JOIN</div>
         <div id="lan-url" class="lan-url">Detecting LAN IP...</div>
         <img id="lan-qr" class="qr-img" alt="LAN QR Code" style="display:none;" />
-        <div class="controls-list">
+        <div id="controls-summary" class="controls-list">
           <b>WASD</b> Move · <b>SHIFT</b> Sprint · <b>SPACE</b> Jump<br/>
           <b>LMB</b> Shoot · <b>RMB / E</b> Grapple · <b>Z</b> Scope / Zoom (2×)<br/>
-          <b>SCROLL / ARROWS</b> Swap Weapon · <b>C</b> Fast Fall<br/>
-          <b>R</b> Reload · <b>Q / G</b> Drop Token · <b>F</b> Flashlight<br/>
+          <b>SCROLL / Q</b> Swap Weapon · <b>C</b> Fast Fall<br/>
+          <b>R</b> Reload · <b>G</b> Drop Token · <b>F</b> Flashlight<br/>
           <b>TAB</b> Live LAN Leaderboard · <b>ESC</b> Menu
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="keybinds-overlay" style="display:none;">
+    <div class="kb-card">
+      <div class="kb-header">
+        <h2 class="kb-title">CONTROLS &amp; KEYBINDS</h2>
+        <div class="kb-hint">CLICK ANY BIND, THEN PRESS A KEY OR MOUSE BUTTON · ESC TO CANCEL</div>
+      </div>
+      <div id="kb-sections" class="kb-sections"></div>
+      <div class="kb-footer">
+        <button id="btn-kb-scroll" class="btn" type="button">SCROLL WHEEL SWAP: ON</button>
+        <div class="btn-row">
+          <button id="btn-kb-reset" class="btn amber" type="button">RESET DEFAULTS</button>
+          <button id="btn-kb-close" class="btn primary" type="button">DONE</button>
         </div>
       </div>
     </div>

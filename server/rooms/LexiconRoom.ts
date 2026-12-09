@@ -14,8 +14,10 @@ import {
   WeaponId,
 } from '../../shared/lexiconData.js';
 import {
+  carveAsteroidSphere,
   generateWorldData,
   generateRoundTokenSpawns,
+  isInsideAtriumSafeDome,
   sampleWorldField,
   AsteroidFieldData,
 } from '../../shared/worldGen.js';
@@ -37,9 +39,11 @@ export class LexiconRoom extends Room {
   private c4Seq = 0;
   private lastC4Throw = new Map<string, number>();
   private projectorClients = new Set<string>();
-  private pendingSpawnMode = new Map<string, 'asteroid' | 'atrium'>();
+  private pendingSpawnMode = new Map<string, 'atrium'>();
   private roundIntermissionUntil = 0;
   private allLockedTriggered = false;
+  private asteroidCarves: Array<{ astIndex: number; x: number; y: number; z: number; r: number }> = [];
+  private lastCarveAt = new Map<string, number>();
 
   private isHost(client: Client): boolean {
     return (
@@ -55,35 +59,20 @@ export class LexiconRoom extends Room {
 
   private getAtriumSpawn(slot: number): { x: number; y: number; z: number; yaw: number; label: string } {
     const ang = ((slot % 6) / 6) * Math.PI * 2;
-    const x = Math.cos(ang) * 14;
+    const x = Math.cos(ang) * 7.2;
     const y = -9.5;
-    const z = Math.sin(ang) * 14;
-    return { x, y, z, yaw: Math.atan2(x, z), label: 'CENTRAL ATRIUM' };
+    const z = Math.sin(ang) * 7.2;
+    return { x, y, z, yaw: Math.atan2(x, z), label: 'MAIN ASTEROID (ATRIUM)' };
   }
 
-  private pickRandomOuterAsteroidSpawn(): { x: number; y: number; z: number; yaw: number; label: string } {
-    const outer = this.asteroids.slice(1);
-    if (outer.length === 0) {
-      return this.getAtriumSpawn(Math.floor(Math.random() * 6));
+  private resetAsteroidCarves(broadcastRebuild = true) {
+    if (this.asteroidCarves.length === 0) return;
+    this.asteroidCarves = [];
+    this.lastCarveAt.clear();
+    this.asteroids = generateWorldData(this.state.worldSeed).asteroids;
+    if (broadcastRebuild) {
+      this.broadcast('asteroids_reset', { seed: this.state.worldSeed });
     }
-    const ast = outer[Math.floor(Math.random() * outer.length)];
-    const baseAng = Math.atan2(-ast.center.z, -ast.center.x);
-    const ang = baseAng + (Math.random() - 0.5) * 1.8;
-    const dist = ast.outerRadius + 5.5;
-    let x = ast.center.x + Math.cos(ang) * dist;
-    let y = ast.center.y + 4.5 + (Math.random() - 0.5) * 6.0;
-    let z = ast.center.z + Math.sin(ang) * dist;
-    const outLen = Math.hypot(x - ast.center.x, y - ast.center.y, z - ast.center.z) || 1;
-    const ox = (x - ast.center.x) / outLen;
-    const oy = (y - ast.center.y) / outLen;
-    const oz = (z - ast.center.z) / outLen;
-    for (let step = 0; step < 6; step++) {
-      if (sampleWorldField(this.asteroids, x, y, z).val < -0.6) break;
-      x += ox * 2.5;
-      y += oy * 2.5;
-      z += oz * 2.5;
-    }
-    return { x, y, z, yaw: Math.atan2(x, z), label: ast.name };
   }
 
   private killPlayerToRespawn(target: PlayerState, reason: string, dropAtPos: boolean) {
@@ -135,14 +124,14 @@ export class LexiconRoom extends Room {
     target.hp = 0;
     target.grappleActive = false;
     target.respawnUntil = Date.now() + 5000;
-    this.pendingSpawnMode.set(target.id, 'asteroid');
+    this.pendingSpawnMode.set(target.id, 'atrium');
 
     const targetClient = this.clients.find((c) => c.sessionId === target.id);
     if (targetClient) {
       targetClient.send('player_respawn', {
         reason,
         respawnSeconds: 5,
-        spawnTarget: 'RANDOM ASTEROID',
+        spawnTarget: 'MAIN ASTEROID (ATRIUM)',
         isRoundEnd: false,
       });
     }
@@ -289,9 +278,11 @@ export class LexiconRoom extends Room {
 
         if (now < target.invulnUntil) return;
 
-        const inDome = (x: number, y: number, z: number) =>
-          Math.hypot(x, z) < 19.5 && y > -16 && y < 14;
-        if (!target.spectating && (inDome(attacker.x, attacker.y, attacker.z) || inDome(target.x, target.y, target.z))) {
+        if (
+          !target.spectating &&
+          (isInsideAtriumSafeDome(attacker.x, attacker.y, attacker.z) ||
+            isInsideAtriumSafeDome(target.x, target.y, target.z))
+        ) {
           client.send('immune_hit', {});
           return;
         }
@@ -424,8 +415,7 @@ export class LexiconRoom extends Room {
       if (!target || target.id === p.id || this.isDead(target, now)) return;
 
       if (now < target.invulnUntil) return;
-      const inDome = (x: number, y: number, z: number) => Math.hypot(x, z) < 19.5 && y > -16 && y < 14;
-      if (!target.spectating && inDome(target.x, target.y, target.z)) {
+      if (!target.spectating && isInsideAtriumSafeDome(target.x, target.y, target.z)) {
         client.send('immune_hit', {});
         return;
       }
@@ -483,6 +473,45 @@ export class LexiconRoom extends Room {
         });
       }
     });
+
+    this.onMessage(
+      'carve_asteroid',
+      (client, data: { astIndex: number; x: number; y: number; z: number; r?: number }) => {
+        if (this.state.phase !== 'playing') return;
+        const p = this.state.players.get(client.sessionId);
+        if (!p || !p.spectating || this.isDead(p)) return;
+
+        const now = Date.now();
+        const last = this.lastCarveAt.get(p.id) || 0;
+        if (now - last < 120) return;
+
+        const astIndex = Math.trunc(Number(data?.astIndex));
+        if (!Number.isFinite(astIndex) || astIndex < 1 || astIndex >= this.asteroids.length) return;
+        const ast = this.asteroids[astIndex];
+        if (!ast || ast.isCenter) return;
+
+        const x = Number(data?.x);
+        const y = Number(data?.y);
+        const z = Number(data?.z);
+        const r = Math.min(4.2, Math.max(1.2, Number(data?.r) || 3.2));
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+        if (
+          Math.abs(x - ast.center.x) > ast.half + 6 ||
+          Math.abs(y - ast.center.y) > ast.half + 6 ||
+          Math.abs(z - ast.center.z) > ast.half + 6
+        ) {
+          return;
+        }
+
+        this.lastCarveAt.set(p.id, now);
+        const changed = carveAsteroidSphere(ast, x, y, z, r);
+        if (!changed) return;
+
+        const carve = { astIndex, x, y, z, r };
+        this.asteroidCarves.push(carve);
+        this.broadcast('asteroid_carve', carve);
+      }
+    );
 
     this.onMessage('capture_token', (client) => {
       const p = this.state.players.get(client.sessionId);
@@ -585,6 +614,13 @@ export class LexiconRoom extends Room {
       this.allLockedTriggered = false;
       this.state.roundTimeRemaining = 180;
       this.state.roundIndex = this.drawNextRoundIndex();
+      this.state.players.forEach((p: PlayerState) => {
+        p.score = 0;
+        p.captures = 0;
+        p.tags = 0;
+      });
+      this.state.totalCaptures = 0;
+      this.resetAsteroidCarves(true);
       this.resetPlayersForNewRound(false);
       this.spawnRoundTokens();
       this.broadcast('match_started', { seed: this.state.worldSeed });
@@ -595,6 +631,7 @@ export class LexiconRoom extends Room {
       this.allLockedTriggered = false;
       this.state.roundTimeRemaining = 180;
       this.state.roundIndex = this.drawNextRoundIndex();
+      this.resetAsteroidCarves(true);
       this.spawnRoundTokens();
       this.resetPlayersForNewRound(true);
     });
@@ -638,6 +675,10 @@ export class LexiconRoom extends Room {
     p.y = sp.y;
     p.z = sp.z;
     p.yaw = sp.yaw;
+
+    if (this.asteroidCarves.length > 0) {
+      client.send('asteroid_carves_sync', { carves: this.asteroidCarves });
+    }
 
     if (this.roundIntermissionUntil > Date.now()) {
       p.hp = 0;
@@ -718,7 +759,7 @@ export class LexiconRoom extends Room {
           targetClient.send('player_respawn', {
             reason: 'ROUND COMPLETE — NEXT PHRASE',
             respawnSeconds: 5,
-            spawnTarget: 'MAIN LOBBY (CENTRAL ATRIUM)',
+            spawnTarget: 'MAIN ASTEROID (ATRIUM)',
             isRoundEnd: true,
           });
         }
@@ -784,6 +825,7 @@ export class LexiconRoom extends Room {
     this.allLockedTriggered = false;
     this.state.roundTimeRemaining = 180;
     this.state.roundIndex = this.drawNextRoundIndex();
+    this.resetAsteroidCarves(true);
     this.spawnRoundTokens();
     this.resetPlayersForNewRound(true);
   }
@@ -792,6 +834,8 @@ export class LexiconRoom extends Room {
     this.state.worldSeed = seed;
     const world = generateWorldData(seed);
     this.asteroids = world.asteroids;
+    this.asteroidCarves = [];
+    this.lastCarveAt.clear();
 
     this.state.pickups.clear();
     for (const pk of world.pickups) {
@@ -893,9 +937,8 @@ export class LexiconRoom extends Room {
     let atriumSlot = 0;
     this.state.players.forEach((p: PlayerState) => {
       if (p.respawnUntil > 0 && now >= p.respawnUntil) {
-        const mode = this.pendingSpawnMode.get(p.id) || 'asteroid';
         this.pendingSpawnMode.delete(p.id);
-        const sp = mode === 'atrium' ? this.getAtriumSpawn(atriumSlot++) : this.pickRandomOuterAsteroidSpawn();
+        const sp = this.getAtriumSpawn(atriumSlot++);
         p.spectating = false;
         p.beamActive = false;
         p.beamFocus = 0;

@@ -6,6 +6,24 @@ export interface Vec3 {
   z: number;
 }
 
+export const ATRIUM_SAFE_DOME_RADIUS = 9.5;
+export const ATRIUM_SAFE_DOME_FLOOR_Y = -11.42;
+export const ATRIUM_SAFE_DOME_MIN_Y = -15;
+export const ATRIUM_SAFE_DOME_MAX_Y = -1.5;
+
+export function isInsideAtriumSafeDome(x: number, y: number, z: number): boolean {
+  const horiz = Math.hypot(x, z);
+  if (
+    horiz >= ATRIUM_SAFE_DOME_RADIUS ||
+    y <= ATRIUM_SAFE_DOME_MIN_Y ||
+    y >= ATRIUM_SAFE_DOME_MAX_Y
+  ) {
+    return false;
+  }
+  const dy = Math.max(0, y - ATRIUM_SAFE_DOME_FLOOR_Y);
+  return Math.hypot(horiz, dy) < ATRIUM_SAFE_DOME_RADIUS;
+}
+
 export interface AsteroidFieldData {
   id: string;
   name: string;
@@ -896,4 +914,54 @@ export function sampleWorldNormal(ast: AsteroidFieldData, wx: number, wy: number
   const nz = sampleAsteroidField(ast, wx, wy, wz - e) - sampleAsteroidField(ast, wx, wy, wz + e);
   const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
   return { x: nx / len, y: ny / len, z: nz / len };
+}
+
+/**
+ * Carves a spherical air tunnel/cavity into an outer asteroid's scalar field.
+ * Returns true if any voxel changed (negative scalar values denote open air).
+ */
+export function carveAsteroidSphere(
+  ast: AsteroidFieldData,
+  wx: number,
+  wy: number,
+  wz: number,
+  radius: number
+): boolean {
+  if (ast.isCenter) return false;
+  const lx = wx - ast.center.x;
+  const ly = wy - ast.center.y;
+  const lz = wz - ast.center.z;
+
+  const { N, voxelSize, half, field } = ast;
+  const pad = radius + voxelSize * 1.5;
+  const minX = Math.max(1, Math.floor((lx - pad + half) / voxelSize));
+  const maxX = Math.min(N - 2, Math.ceil((lx + pad + half) / voxelSize));
+  const minY = Math.max(1, Math.floor((ly - pad + half) / voxelSize));
+  const maxY = Math.min(N - 2, Math.ceil((ly + pad + half) / voxelSize));
+  const minZ = Math.max(1, Math.floor((lz - pad + half) / voxelSize));
+  const maxZ = Math.min(N - 2, Math.ceil((lz + pad + half) / voxelSize));
+
+  let changed = false;
+  for (let z = minZ; z <= maxZ; z++) {
+    const vz = z * voxelSize - half;
+    const dz = vz - lz;
+    for (let y = minY; y <= maxY; y++) {
+      const vy = y * voxelSize - half;
+      const dy = vy - ly;
+      const rowBase = y * N + z * N * N;
+      for (let x = minX; x <= maxX; x++) {
+        const vx = x * voxelSize - half;
+        const dx = vx - lx;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist > pad) continue;
+        const carveVal = dist - radius;
+        const idx = x + rowBase;
+        if (carveVal < field[idx]) {
+          field[idx] = carveVal;
+          changed = true;
+        }
+      }
+    }
+  }
+  return changed;
 }
