@@ -1,7 +1,8 @@
 services:
   - type: web
-    name: grapple-drift
+    name: grapple-drift-quiz
     runtime: node
+    branch: quiz-mode
     plan: free
     buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
