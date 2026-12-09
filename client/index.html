@@ -90,9 +90,37 @@
       </div>
     </div>
 
-    <div id="weapon-hud" class="hud-pill">
-      <div id="weapon-name">PULSE PISTOL</div>
-      <div id="weapon-ammo">10 / 10</div>
+    <div id="weapon-hud">
+      <svg class="weapon-wheel-arc" viewBox="0 0 260 260" aria-hidden="true">
+        <path
+          d="M 71 170 A 116 116 0 0 1 170 71"
+          fill="none"
+          stroke="rgba(0, 229, 255, 0.24)"
+          stroke-width="2"
+          stroke-dasharray="5 5"
+        />
+      </svg>
+      <div class="weapon-slot empty" id="weapon-slot-0" data-slot="0">
+        <img class="ws-icon" alt="" />
+        <span class="ws-key">1</span>
+      </div>
+      <div class="weapon-slot empty" id="weapon-slot-1" data-slot="1">
+        <img class="ws-icon" alt="" />
+        <span class="ws-key">2</span>
+      </div>
+      <div class="weapon-slot empty" id="weapon-slot-2" data-slot="2">
+        <img class="ws-icon" alt="" />
+        <span class="ws-key">3</span>
+      </div>
+      <div id="weapon-hub">
+        <svg class="wh-ring-svg" viewBox="0 0 136 136" aria-hidden="true">
+          <circle class="wh-ring-bg" cx="68" cy="68" r="63" />
+          <circle id="weapon-ring-fill" class="wh-ring-fill" cx="68" cy="68" r="63" />
+        </svg>
+        <div id="weapon-name">PULSE PISTOL</div>
+        <div id="weapon-ammo">10 / 10</div>
+        <div id="weapon-ammo-sub">USED 0 · LEFT 10</div>
+      </div>
       <div id="weapon-timer"></div>
     </div>
   </div>

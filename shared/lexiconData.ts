@@ -714,6 +714,30 @@ export const PICKUP_WEAPON_IDS: WeaponId[] = [
   'sniper',
 ];
 
+export const MAX_WEAPON_SLOTS = 3;
+
+export function parseWeaponSlots(raw?: string): Array<WeaponId | ''> {
+  const parts = typeof raw === 'string' ? raw.split(',') : [];
+  const out: Array<WeaponId | ''> = ['', '', ''];
+  for (let i = 0; i < MAX_WEAPON_SLOTS; i++) {
+    const val = (parts[i] || '').trim() as WeaponId;
+    out[i] = val && WEAPONS[val] ? val : '';
+  }
+  if (!out[0] && !out[1] && !out[2]) {
+    out[0] = 'pulse';
+  }
+  return out;
+}
+
+export function serializeWeaponSlots(slots: Array<WeaponId | ''>): string {
+  const out: string[] = [];
+  for (let i = 0; i < MAX_WEAPON_SLOTS; i++) {
+    const val = slots[i];
+    out.push(val && WEAPONS[val] ? val : '');
+  }
+  return out.join(',');
+}
+
 export const AVATAR_STYLES: AvatarStyle[] = [
   { index: 0, id: 'cyan',   label: 'CYAN DRIFTER',   modelFile: '/models/characters/character-d.glb', colorHex: '#00e5ff', colorNum: 0x00e5ff },
   { index: 1, id: 'amber',  label: 'SOLAR RUNNER',   modelFile: '/models/characters/character-d.glb', colorHex: '#ffab00', colorNum: 0xffab00 },

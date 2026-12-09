@@ -5,6 +5,7 @@ import {
   EDUCATION_POOL,
   WEAPONS,
   WeaponId,
+  parseWeaponSlots,
 } from '../../shared/lexiconData';
 import {
   carveAsteroidSphere,
@@ -50,6 +51,7 @@ import {
   sharedLightUniforms,
 } from './world/asteroidWorld';
 import { createRemotePlayerAvatar, RemotePlayerAvatar } from './entities/playerAvatar';
+import { generateWeaponIcons } from './ui/weaponIcons';
 
 // ---------------------------------------------------------------------------
 // Renderer, Scene, Camera, Post-Processing
@@ -207,6 +209,8 @@ let localRespawnIsRoundEnd = false;
 let localExtractedWord = '';
 let localExtractedFit = 0;
 let zoomAmount = 0;
+let weaponIcons: Partial<Record<WeaponId, string>> = {};
+let lastWheelSwapAt = 0;
 
 function isLocalRespawning(): boolean {
   return gameMode === 'ctf' && localRespawnUntil > Date.now();
@@ -334,7 +338,10 @@ const player = {
 
   weaponId: 'pulse' as WeaponId,
   specialWeaponId: '' as WeaponId | '',
+  weaponSlots: ['pulse', '', ''] as Array<WeaponId | ''>,
+  activeSlot: 0,
   ammo: WEAPONS.pulse.magSize,
+  ammoBySlot: [WEAPONS.pulse.magSize, -1, -1] as [number, number, number],
   ammoByWeapon: { pulse: WEAPONS.pulse.magSize } as Partial<Record<WeaponId, number>>,
   reloading: false,
   reloadTimer: 0,
@@ -430,6 +437,39 @@ function setViewWeapon(weaponId: WeaponId) {
 
     viewmodelMesh = mesh;
     gunGroup.add(mesh);
+  }
+}
+
+function resetLocalLoadout() {
+  player.weaponSlots = ['pulse', '', ''];
+  player.activeSlot = 0;
+  player.weaponId = 'pulse';
+  player.specialWeaponId = '';
+  player.ammoBySlot = [WEAPONS.pulse.magSize, -1, -1];
+  player.ammoByWeapon = { pulse: WEAPONS.pulse.magSize };
+  player.ammo = WEAPONS.pulse.magSize;
+  player.reloading = false;
+  setViewWeapon('pulse');
+}
+
+function equipWeaponSlot(slotIdx: number, notifyServer = true) {
+  if (isSpectating || isLocalRespawning()) return;
+  if (slotIdx < 0 || slotIdx >= player.weaponSlots.length) return;
+  const nextWeapon = player.weaponSlots[slotIdx];
+  if (!nextWeapon || !WEAPONS[nextWeapon]) return;
+  if (slotIdx === player.activeSlot && player.weaponId === nextWeapon) return;
+
+  player.ammoBySlot[player.activeSlot] = player.ammo;
+  player.ammoByWeapon[player.weaponId] = player.ammo;
+  player.activeSlot = slotIdx;
+  player.weaponId = nextWeapon;
+  const saved = player.ammoBySlot[slotIdx];
+  player.ammo = saved !== undefined && saved >= 0 ? saved : WEAPONS[nextWeapon].magSize;
+  player.ammoBySlot[slotIdx] = player.ammo;
+  player.reloading = false;
+  setViewWeapon(nextWeapon);
+  if (notifyServer) {
+    room?.send('switch_weapon', { slotIndex: slotIdx, weaponId: nextWeapon });
   }
 }
 
@@ -623,7 +663,7 @@ function getForwardVector(): THREE.Vector3 {
 }
 
 function tryStartGrapple() {
-  if (isSpectating || isLocalRespawning()) return;
+  if (isSpectating || isLocalRespawning() || player.grapple.active) return;
   const fwd = getForwardVector();
   const raycaster = new THREE.Raycaster(player.pos, fwd, 1.5, 120);
   raycaster.camera = camera;
@@ -681,6 +721,7 @@ function fireWeapon() {
   }
 
   player.ammo--;
+  player.ammoBySlot[player.activeSlot] = player.ammo;
   const isOverdrive = Date.now() < player.overdriveUntil;
   player.fireCooldown = w.fireRate * (isOverdrive ? 0.5 : 1.0);
   player.recoil = 1.0;
@@ -974,11 +1015,7 @@ function stepPhysics(dt: number) {
       player.carriedTheme = '';
       player.carriedFit = 0;
       player.carriedColor = '';
-      player.specialWeaponId = '';
-      player.weaponId = 'pulse';
-      player.ammo = WEAPONS.pulse.magSize;
-      player.ammoByWeapon.pulse = WEAPONS.pulse.magSize;
-      setViewWeapon('pulse');
+      resetLocalLoadout();
     }
   }
 }
@@ -1219,12 +1256,7 @@ async function connectLAN() {
         localExtractedWord = '';
         localExtractedFit = 0;
       }
-      player.weaponId = 'pulse';
-      player.specialWeaponId = '';
-      player.reloading = false;
-      player.ammo = WEAPONS.pulse.magSize;
-      player.ammoByWeapon.pulse = WEAPONS.pulse.magSize;
-      setViewWeapon('pulse');
+      resetLocalLoadout();
     }
   );
 
@@ -1241,19 +1273,66 @@ async function connectLAN() {
     showBanner(`SPAWNED AT ${(d.label || 'SECTOR').toUpperCase()}`, '#00e5ff', 2.4);
   });
 
-  room.onMessage('pickup_granted', (d: { kind: string; subType: string }) => {
-    AudioFX.pickup();
-    if (d.kind === 'weapon') {
-      const wId = d.subType as WeaponId;
-      player.ammoByWeapon[player.weaponId] = player.ammo;
-      player.specialWeaponId = wId;
-      player.weaponId = wId;
-      player.ammo = WEAPONS[wId].magSize;
-      player.ammoByWeapon[wId] = player.ammo;
-      player.reloading = false;
-      setViewWeapon(wId);
-      showBanner(`EQUIPPED ${WEAPONS[wId].name} [SCROLL / ARROWS TO SWAP]`, WEAPONS[wId].hex, 2.8);
-    } else if (d.subType === 'sentinel') {
+  room.onMessage(
+    'pickup_granted',
+    (d: {
+      kind: string;
+      subType: string;
+      slotIndex?: number;
+      slots?: string[];
+      replacedWeapon?: string;
+      refilled?: boolean;
+    }) => {
+      AudioFX.pickup();
+      if (d.kind === 'weapon') {
+        const wId = d.subType as WeaponId;
+        if (!WEAPONS[wId]) return;
+        player.ammoBySlot[player.activeSlot] = player.ammo;
+        player.ammoByWeapon[player.weaponId] = player.ammo;
+        if (Array.isArray(d.slots) && d.slots.length === 3) {
+          player.weaponSlots = d.slots.map((s) =>
+            s && WEAPONS[s as WeaponId] ? (s as WeaponId) : ''
+          );
+        } else if (typeof d.slotIndex === 'number' && d.slotIndex >= 0 && d.slotIndex < 3) {
+          player.weaponSlots[d.slotIndex] = wId;
+        } else {
+          const existing = player.weaponSlots.indexOf(wId);
+          const empty = player.weaponSlots.indexOf('');
+          const fallbackSlot = existing >= 0 ? existing : empty >= 0 ? empty : player.activeSlot;
+          player.weaponSlots[fallbackSlot] = wId;
+        }
+        const targetSlot =
+          typeof d.slotIndex === 'number' && d.slotIndex >= 0 && d.slotIndex < 3
+            ? d.slotIndex
+            : Math.max(0, player.weaponSlots.indexOf(wId));
+        player.activeSlot = targetSlot;
+        player.weaponId = wId;
+        player.specialWeaponId = player.weaponSlots.find((w) => Boolean(w) && w !== 'pulse') || '';
+        player.ammo = WEAPONS[wId].magSize;
+        player.ammoBySlot[targetSlot] = player.ammo;
+        player.ammoByWeapon[wId] = player.ammo;
+        player.reloading = false;
+        setViewWeapon(wId);
+
+        const swapHint = keybindSettings.scrollWheelSwap
+          ? `SCROLL / ${formatBindCode(keybindSettings.binds.swapWeapon)} / 1-3`
+          : `${formatBindCode(keybindSettings.binds.swapWeapon)} / 1-3`;
+        if (d.refilled) {
+          showBanner(`REFILLED ${WEAPONS[wId].name} [SLOT ${targetSlot + 1}]`, WEAPONS[wId].hex, 2.5);
+        } else if (d.replacedWeapon && WEAPONS[d.replacedWeapon as WeaponId]) {
+          showBanner(
+            `SWAPPED ${WEAPONS[d.replacedWeapon as WeaponId].name} → ${WEAPONS[wId].name} [${swapHint}]`,
+            WEAPONS[wId].hex,
+            3.0
+          );
+        } else {
+          showBanner(
+            `ADDED ${WEAPONS[wId].name} TO SLOT ${targetSlot + 1} [${swapHint}]`,
+            WEAPONS[wId].hex,
+            2.8
+          );
+        }
+      } else if (d.subType === 'sentinel') {
       sentinelGraceUntil = 0;
       showBanner('SENTINEL CORE ACTIVE // 10s PRISM (RELEASE LMB TO SAVE FUEL)', '#ffab00', 3.5);
     } else if (d.subType === 'overdrive') {
@@ -1353,11 +1432,20 @@ async function connectLAN() {
       player.overdriveUntil = me.overdriveUntil;
       player.surgeUntil = me.surgeUntil;
       player.weaponExpiresAt = me.weaponExpiresAt;
-      player.specialWeaponId = (me.specialWeaponId as WeaponId | '') || '';
-      if (me.weaponId !== player.weaponId && WEAPONS[me.weaponId as WeaponId]) {
-        player.weaponId = me.weaponId as WeaponId;
-        player.ammo = player.ammoByWeapon[player.weaponId] ?? WEAPONS[player.weaponId].magSize;
-        setViewWeapon(player.weaponId);
+      const serverSlots = parseWeaponSlots(me.weaponSlots);
+      player.weaponSlots = serverSlots;
+      player.specialWeaponId = serverSlots.find((w) => Boolean(w) && w !== 'pulse') || '';
+      const srvSlot = Math.max(0, Math.min(2, Math.trunc(me.activeSlot || 0)));
+      const srvWeapon = (serverSlots[srvSlot] || me.weaponId) as WeaponId;
+      if ((srvSlot !== player.activeSlot || srvWeapon !== player.weaponId) && WEAPONS[srvWeapon]) {
+        player.ammoBySlot[player.activeSlot] = player.ammo;
+        player.ammoByWeapon[player.weaponId] = player.ammo;
+        player.activeSlot = srvSlot;
+        player.weaponId = srvWeapon;
+        const saved = player.ammoBySlot[srvSlot];
+        player.ammo = saved !== undefined && saved >= 0 ? saved : WEAPONS[srvWeapon].magSize;
+        player.ammoBySlot[srvSlot] = player.ammo;
+        setViewWeapon(srvWeapon);
       }
     }
 
@@ -1865,8 +1953,47 @@ function updateHUD() {
     tokSub.textContent = `ROUND ${localRoundIndex + 1} · ${localPhrase}`;
   }
 
-  // Weapon HUD / Sentinel Prism Meter (under cursor + bottom-right)
+  // Weapon HUD / Sentinel Prism Meter (under cursor + radial corner wheel)
   const smEl = document.getElementById('sentinel-meter')!;
+  const weaponHudEl = document.getElementById('weapon-hud');
+  const weaponRingEl = document.getElementById('weapon-ring-fill') as SVGCircleElement | null;
+  const weaponNameEl = document.getElementById('weapon-name')!;
+  const weaponAmmoEl = document.getElementById('weapon-ammo')!;
+  const weaponSubEl = document.getElementById('weapon-ammo-sub');
+  const weaponTimerEl = document.getElementById('weapon-timer')!;
+  const ringCircumference = 395.84;
+
+  if (weaponHudEl) {
+    weaponHudEl.classList.toggle('sentinel-mode', isSpectating);
+  }
+  for (let i = 0; i < 3; i++) {
+    const slotEl = document.getElementById(`weapon-slot-${i}`);
+    if (!slotEl) continue;
+    const slotW = player.weaponSlots[i];
+    const imgEl = slotEl.querySelector('.ws-icon') as HTMLImageElement | null;
+    if (slotW && WEAPONS[slotW]) {
+      const def = WEAPONS[slotW];
+      slotEl.classList.remove('empty');
+      slotEl.classList.add('filled');
+      slotEl.classList.toggle('selected', !isSpectating && i === player.activeSlot);
+      slotEl.style.setProperty('--slot-color', def.hex);
+      if (imgEl && imgEl.dataset.weapon !== slotW) {
+        imgEl.dataset.weapon = slotW;
+        imgEl.src = weaponIcons[slotW] || '';
+        imgEl.alt = def.name;
+      }
+    } else {
+      slotEl.classList.add('empty');
+      slotEl.classList.remove('filled', 'selected');
+      slotEl.style.setProperty('--slot-color', '#64748b');
+      if (imgEl && imgEl.dataset.weapon) {
+        imgEl.dataset.weapon = '';
+        imgEl.removeAttribute('src');
+        imgEl.alt = '';
+      }
+    }
+  }
+
   if (isSpectating) {
     smEl.style.display = 'flex';
     const smFill = document.getElementById('sm-fuel-fill') as HTMLElement;
@@ -1883,25 +2010,58 @@ function updateHUD() {
       smLbl.textContent = beamFiring ? `DEATH RAY ${beamFuel.toFixed(1)}s` : `FUEL ${beamFuel.toFixed(1)}s`;
     }
 
-    document.getElementById('weapon-name')!.textContent = 'PRISM DEATH RAY';
-    (document.getElementById('weapon-name') as HTMLElement).style.color = '#ff2a85';
-    document.getElementById('weapon-ammo')!.textContent = `${beamFuel.toFixed(1)}s / 10s`;
-    document.getElementById('weapon-timer')!.textContent = `[${formatBindCode(keybindSettings.binds.fire)}] FIRE · [RELEASE] SAVE FUEL`;
+    if (weaponHudEl) weaponHudEl.style.setProperty('--weapon-color', '#ff2a85');
+    weaponNameEl.textContent = 'PRISM DEATH RAY';
+    weaponNameEl.style.color = '#ff2a85';
+    weaponAmmoEl.classList.remove('reloading');
+    weaponAmmoEl.innerHTML = `<span>${beamFuel.toFixed(1)}s</span><span class="wa-sep">/</span><span class="wa-max">${BEAM_MAX_FUEL}s</span>`;
+    if (weaponSubEl) {
+      weaponSubEl.textContent = beamFiring && beamFocus < 0.85 ? 'FOCUSING PRISM' : 'SAVABLE FUEL';
+    }
+    if (weaponRingEl) {
+      const frac = Math.max(0, Math.min(1, beamFuel / BEAM_MAX_FUEL));
+      weaponRingEl.style.strokeDashoffset = (ringCircumference * (1 - frac)).toFixed(2);
+    }
+    weaponTimerEl.textContent = `[${formatBindCode(keybindSettings.binds.fire)}] FIRE · [RELEASE] SAVE FUEL`;
   } else {
     smEl.style.display = 'none';
     const w = WEAPONS[player.weaponId];
-    document.getElementById('weapon-name')!.textContent = w.name;
-    (document.getElementById('weapon-name') as HTMLElement).style.color = w.hex;
-    document.getElementById('weapon-ammo')!.textContent = player.reloading
-      ? 'RELOADING...'
-      : `${player.ammo} / ${w.magSize}`;
-    const swapKey = formatBindCode(keybindSettings.binds.swapWeapon);
-    const swapHint = player.specialWeaponId
-      ? `[${keybindSettings.scrollWheelSwap ? `SCROLL/${swapKey}` : swapKey}] SWAP (${player.weaponId === 'pulse' ? WEAPONS[player.specialWeaponId].name : 'PULSE'})`
+    if (weaponHudEl) weaponHudEl.style.setProperty('--weapon-color', w.hex);
+    weaponNameEl.textContent = w.name;
+    weaponNameEl.style.color = w.hex;
+    const used = Math.max(0, w.magSize - player.ammo);
+
+    if (player.reloading) {
+      weaponAmmoEl.classList.add('reloading');
+      weaponAmmoEl.textContent = 'RELOADING...';
+      if (weaponSubEl) {
+        weaponSubEl.textContent = `${Math.max(0, player.reloadTimer).toFixed(1)}s · USED ${used}`;
+      }
+      if (weaponRingEl) {
+        const reloadFrac = Math.max(0, Math.min(1, 1 - player.reloadTimer / Math.max(0.05, w.reloadTime)));
+        weaponRingEl.style.strokeDashoffset = (ringCircumference * (1 - reloadFrac)).toFixed(2);
+      }
+    } else {
+      weaponAmmoEl.classList.remove('reloading');
+      weaponAmmoEl.innerHTML = `<span>${player.ammo}</span><span class="wa-sep">/</span><span class="wa-max">${w.magSize}</span>`;
+      if (weaponSubEl) {
+        weaponSubEl.textContent = `USED ${used} · LEFT ${player.ammo}`;
+      }
+      if (weaponRingEl) {
+        const ammoFrac = Math.max(0, Math.min(1, player.ammo / Math.max(1, w.magSize)));
+        weaponRingEl.style.strokeDashoffset = (ringCircumference * (1 - ammoFrac)).toFixed(2);
+      }
+    }
+
+    const b = keybindSettings.binds;
+    const occupiedCount = player.weaponSlots.filter(Boolean).length;
+    const swapKey = formatBindCode(b.swapWeapon);
+    const swapHint = occupiedCount > 1
+      ? `[${keybindSettings.scrollWheelSwap ? `SCROLL/${swapKey}` : swapKey}/1-3] SWAP`
       : '';
-    const zoomKey = formatBindCode(keybindSettings.binds.zoom);
+    const zoomKey = formatBindCode(b.zoom);
     const zoomHint = w.hasScope ? `[HOLD ${zoomKey}] 2X SCOPE` : `[HOLD ${zoomKey}] 2X ZOOM`;
-    document.getElementById('weapon-timer')!.textContent = swapHint ? `${swapHint} · ${zoomHint}` : zoomHint;
+    weaponTimerEl.textContent = swapHint ? `${swapHint} · ${zoomHint}` : zoomHint;
   }
 
   // Gauntlet HUD
@@ -2109,15 +2269,13 @@ function initUI() {
     true
   );
 
-  const switchLoadout = () => {
-    if (!pointerLocked || isSpectating || isLocalRespawning() || !player.specialWeaponId) return;
-    player.ammoByWeapon[player.weaponId] = player.ammo;
-    const next: WeaponId = player.weaponId === 'pulse' ? player.specialWeaponId : 'pulse';
-    player.weaponId = next;
-    player.ammo = player.ammoByWeapon[next] ?? WEAPONS[next].magSize;
-    player.reloading = false;
-    setViewWeapon(next);
-    room?.send('switch_weapon', { weaponId: next });
+  const switchLoadout = (step: 1 | -1 = 1) => {
+    if (!pointerLocked || isSpectating || isLocalRespawning()) return;
+    const occupied = [0, 1, 2].filter((idx) => Boolean(player.weaponSlots[idx]));
+    if (occupied.length <= 1) return;
+    const curPos = Math.max(0, occupied.indexOf(player.activeSlot));
+    const nextSlot = occupied[(curPos + step + occupied.length) % occupied.length];
+    equipWeaponSlot(nextSlot, true);
   };
 
   const handleBindDown = (code: string, evt?: KeyboardEvent) => {
@@ -2142,14 +2300,19 @@ function initUI() {
     if (isKeybindMatch('flashlight', code)) player.flashlightOn = !player.flashlightOn;
     if (isKeybindMatch('swapWeapon', code)) {
       evt?.preventDefault();
-      switchLoadout();
+      switchLoadout(1);
     } else if (
       evt &&
       (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown') &&
       !Object.values(keybindSettings.binds).includes(code)
     ) {
       evt.preventDefault();
-      switchLoadout();
+      switchLoadout(code === 'ArrowLeft' || code === 'ArrowUp' ? -1 : 1);
+    } else if (
+      (code === 'Digit1' || code === 'Digit2' || code === 'Digit3') &&
+      !Object.values(keybindSettings.binds).includes(code)
+    ) {
+      equipWeaponSlot(Number(code.slice(5)) - 1, true);
     }
     if (isKeybindMatch('dropToken', code) && player.carriedWord) {
       room?.send('drop_token', { x: player.pos.x, y: player.pos.y, z: player.pos.z });
@@ -2224,7 +2387,9 @@ function initUI() {
       return;
     }
     const code = mouseButtonToCode(e.button);
+    const wasDown = keys.has(code);
     keys.add(code);
+    if (wasDown) return;
     handleBindDown(code);
   });
 
@@ -2243,9 +2408,15 @@ function initUI() {
   window.addEventListener(
     'wheel',
     (e) => {
+      const occupiedCount = player.weaponSlots.filter(Boolean).length;
       if (keybindsOpen || !keybindSettings.scrollWheelSwap) return;
-      if (!pointerLocked || isSpectating || isLocalRespawning() || !player.specialWeaponId) return;
-      if (Math.abs(e.deltaY) > 0) switchLoadout();
+      if (!pointerLocked || isSpectating || isLocalRespawning() || occupiedCount <= 1) return;
+      if (Math.abs(e.deltaY) > 0) {
+        const nowMs = performance.now();
+        if (nowMs - lastWheelSwapAt < 90) return;
+        lastWheelSwapAt = nowMs;
+        switchLoadout(e.deltaY > 0 ? 1 : -1);
+      }
     },
     { passive: true }
   );
@@ -2272,7 +2443,10 @@ function initUI() {
     ) {
       return;
     }
+    const wasDown = keys.has(e.code);
     keys.add(e.code);
+    if (isKeybindMatch('scoreboard', e.code)) e.preventDefault();
+    if (e.repeat || wasDown) return;
     handleBindDown(e.code, e);
   });
 
@@ -2548,6 +2722,8 @@ function animate() {
     if (player.reloadTimer <= 0) {
       player.reloading = false;
       player.ammo = WEAPONS[player.weaponId].magSize;
+      player.ammoBySlot[player.activeSlot] = player.ammo;
+      player.ammoByWeapon[player.weaponId] = player.ammo;
     }
   }
 
@@ -2787,6 +2963,7 @@ async function boot() {
     bar.style.width = `${pct}%`;
     sub.textContent = `LOADING ${label} (${pct}%)`;
   });
+  weaponIcons = generateWeaponIcons();
 
   try {
     const res = await fetch('/api/info');
