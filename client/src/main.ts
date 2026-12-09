@@ -511,7 +511,9 @@ function refreshKeybindUI() {
 
   const summary = document.getElementById('controls-summary');
   if (summary) {
-    const swapLabel = keybindSettings.scrollWheelSwap ? `SCROLL / ${f('swapWeapon')}` : f('swapWeapon');
+    const swapLabel = keybindSettings.scrollWheelSwap
+      ? `SCROLL / ${f('swapWeapon')} / 1-3`
+      : `${f('swapWeapon')} / 1-3`;
     summary.innerHTML =
       `<b>${f('moveForward')}/${f('moveLeft')}/${f('moveBack')}/${f('moveRight')}</b> Move · ` +
       `<b>${f('sprint')}</b> Sprint · <b>${f('jump')}</b> Jump<br/>` +
@@ -2691,28 +2693,38 @@ function initUI() {
       startReload();
     } else if (code === b.flashlight) {
       player.flashlightOn = !player.flashlightOn;
-    } else if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3') {
-      const boundNonQuiz = (
-        [
-          'moveForward',
-          'moveBack',
-          'moveLeft',
-          'moveRight',
-          'jump',
-          'sprint',
-          'fastFall',
-          'fire',
-          'grapple',
-          'grappleAlt',
-          'zoom',
-          'reload',
-          'swapWeapon',
-          'flashlight',
-          'scoreboard',
-        ] as KeybindAction[]
-      ).some((act) => b[act] === code);
-      if (!boundNonQuiz) {
-        equipWeaponSlot(Number(code.slice(5)) - 1, true);
+    } else {
+      const slotKeyIdx =
+        code === 'Digit1' || code === 'Numpad1'
+          ? 0
+          : code === 'Digit2' || code === 'Numpad2'
+            ? 1
+            : code === 'Digit3' || code === 'Numpad3'
+              ? 2
+              : -1;
+      if (slotKeyIdx >= 0) {
+        const boundNonQuiz = (
+          [
+            'moveForward',
+            'moveBack',
+            'moveLeft',
+            'moveRight',
+            'jump',
+            'sprint',
+            'fastFall',
+            'fire',
+            'grapple',
+            'grappleAlt',
+            'zoom',
+            'reload',
+            'swapWeapon',
+            'flashlight',
+            'scoreboard',
+          ] as KeybindAction[]
+        ).some((act) => b[act] === code);
+        if (!boundNonQuiz) {
+          equipWeaponSlot(slotKeyIdx, true);
+        }
       }
     }
   };
