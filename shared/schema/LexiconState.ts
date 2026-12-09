@@ -15,6 +15,8 @@ export class PlayerState extends Schema {
 
   @type('string') weaponId: string = 'pulse';
   @type('string') specialWeaponId: string = '';
+  @type('string') weaponSlots: string = 'pulse,,';
+  @type('number') activeSlot: number = 0;
   @type('number') weaponExpiresAt: number = 0;
   @type('number') overdriveUntil: number = 0;
   @type('number') surgeUntil: number = 0;

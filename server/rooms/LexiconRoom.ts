@@ -11,6 +11,8 @@ import {
   AVATAR_STYLES,
   WEAPONS,
   WeaponId,
+  parseWeaponSlots,
+  serializeWeaponSlots,
 } from '../../shared/lexiconData.js';
 import {
   carveAsteroidSphere,
@@ -88,6 +90,8 @@ export class LexiconRoom extends Room {
     target.beamFocus = 0;
     target.weaponId = 'pulse';
     target.specialWeaponId = '';
+    target.weaponSlots = 'pulse,,';
+    target.activeSlot = 0;
     target.weaponExpiresAt = 0;
     target.maxHp = 6;
     target.hp = 0;
@@ -400,10 +404,42 @@ export class LexiconRoom extends Room {
         const wId = pk.subType as WeaponId;
         if (!WEAPONS[wId]) return;
         pk.cooldownUntil = now + 12000;
-        p.specialWeaponId = wId;
+
+        const slots = parseWeaponSlots(p.weaponSlots);
+        const curSlot = Math.max(0, Math.min(2, Math.trunc(p.activeSlot || 0)));
+        const existingIdx = slots.indexOf(wId);
+        let targetSlot = curSlot;
+        let replacedWeapon = '';
+        let refilled = false;
+
+        if (existingIdx >= 0) {
+          targetSlot = existingIdx;
+          refilled = true;
+        } else {
+          const emptyIdx = slots.indexOf('');
+          if (emptyIdx >= 0) {
+            slots[emptyIdx] = wId;
+            targetSlot = emptyIdx;
+          } else {
+            replacedWeapon = slots[curSlot] || '';
+            slots[curSlot] = wId;
+            targetSlot = curSlot;
+          }
+        }
+
+        p.weaponSlots = serializeWeaponSlots(slots);
+        p.activeSlot = targetSlot;
         p.weaponId = wId;
+        p.specialWeaponId = slots.find((w) => Boolean(w) && w !== 'pulse') || '';
         p.weaponExpiresAt = 0;
-        client.send('pickup_granted', { kind: 'weapon', subType: wId });
+        client.send('pickup_granted', {
+          kind: 'weapon',
+          subType: wId,
+          slotIndex: targetSlot,
+          slots,
+          replacedWeapon,
+          refilled,
+        });
       } else if (pk.kind === 'powerup') {
         if (pk.subType === 'sentinel') {
           pk.cooldownUntil = now + 30000;
@@ -441,11 +477,27 @@ export class LexiconRoom extends Room {
       }
     });
 
-    this.onMessage('switch_weapon', (client, data: { weaponId: string }) => {
+    this.onMessage('switch_weapon', (client, data: { slotIndex?: number; weaponId?: string }) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || p.spectating || !data?.weaponId || this.isDead(p) || p.inQuiz) return;
-      if (data.weaponId === 'pulse' || data.weaponId === p.specialWeaponId) {
-        p.weaponId = data.weaponId;
+      if (!p || p.spectating || this.isDead(p) || p.inQuiz) return;
+      const slots = parseWeaponSlots(p.weaponSlots);
+      if (
+        typeof data?.slotIndex === 'number' &&
+        Number.isInteger(data.slotIndex) &&
+        data.slotIndex >= 0 &&
+        data.slotIndex < slots.length &&
+        slots[data.slotIndex]
+      ) {
+        p.activeSlot = data.slotIndex;
+        p.weaponId = slots[data.slotIndex] as WeaponId;
+        return;
+      }
+      if (data?.weaponId) {
+        const idx = slots.indexOf(data.weaponId as WeaponId);
+        if (idx >= 0) {
+          p.activeSlot = idx;
+          p.weaponId = data.weaponId;
+        }
       }
     });
 
@@ -662,6 +714,10 @@ export class LexiconRoom extends Room {
     p.id = client.sessionId;
     const rawName = (options?.name || '').trim().slice(0, 18);
     p.name = rawName || `Drifter ${this.state.players.size + 1}`;
+    p.weaponId = 'pulse';
+    p.specialWeaponId = '';
+    p.weaponSlots = 'pulse,,';
+    p.activeSlot = 0;
 
     const requestedIdx =
       typeof options?.avatarIndex === 'number'
@@ -754,6 +810,8 @@ export class LexiconRoom extends Room {
       p.maxHp = 6;
       p.weaponId = 'pulse';
       p.specialWeaponId = '';
+      p.weaponSlots = 'pulse,,';
+      p.activeSlot = 0;
       p.weaponExpiresAt = 0;
       p.grappleActive = false;
       const sp = this.getAtriumSpawn(slot++);
