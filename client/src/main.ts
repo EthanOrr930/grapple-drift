@@ -2179,8 +2179,8 @@ function initUI() {
     const b = keybindSettings.binds;
     const moveStr = `${formatBindCode(b.moveForward)}${formatBindCode(b.moveLeft)}${formatBindCode(b.moveBack)}${formatBindCode(b.moveRight)}`;
     const swapStr = keybindSettings.scrollWheelSwap
-      ? `SCROLL/${formatBindCode(b.swapWeapon)}`
-      : formatBindCode(b.swapWeapon);
+      ? `SCROLL/${formatBindCode(b.swapWeapon)}/1-3`
+      : `${formatBindCode(b.swapWeapon)}/1-3`;
     controlsSummaryEl.innerHTML =
       `<strong>CONTROLS:</strong> <span>${moveStr}</span> Move · <span>${formatBindCode(b.jump)}</span> Jump · <span>${formatBindCode(b.fastFall)}</span> Fast-Fall · <span>${formatBindCode(b.grapple)} / ${formatBindCode(b.grappleAlt)}</span> Grapple · <span>${formatBindCode(b.fire)}</span> Shoot · <span>${formatBindCode(b.zoom)}</span> 2x Zoom · <span>${swapStr}</span> Swap Weapon · <span>${formatBindCode(b.dropToken)}</span> Drop Token · <span>${formatBindCode(b.reload)}</span> Reload · <span>${formatBindCode(b.flashlight)}</span> Light · <span>${formatBindCode(b.scoreboard)}</span> Scores`;
   };
@@ -2308,11 +2308,18 @@ function initUI() {
     ) {
       evt.preventDefault();
       switchLoadout(code === 'ArrowLeft' || code === 'ArrowUp' ? -1 : 1);
-    } else if (
-      (code === 'Digit1' || code === 'Digit2' || code === 'Digit3') &&
-      !Object.values(keybindSettings.binds).includes(code)
-    ) {
-      equipWeaponSlot(Number(code.slice(5)) - 1, true);
+    } else {
+      const slotKeyIdx =
+        code === 'Digit1' || code === 'Numpad1'
+          ? 0
+          : code === 'Digit2' || code === 'Numpad2'
+            ? 1
+            : code === 'Digit3' || code === 'Numpad3'
+              ? 2
+              : -1;
+      if (slotKeyIdx >= 0 && !Object.values(keybindSettings.binds).includes(code)) {
+        equipWeaponSlot(slotKeyIdx, true);
+      }
     }
     if (isKeybindMatch('dropToken', code) && player.carriedWord) {
       room?.send('drop_token', { x: player.pos.x, y: player.pos.y, z: player.pos.z });
