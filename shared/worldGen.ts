@@ -789,18 +789,8 @@ export function generateWorldData(seed: number): {
     pos: nudgeOpenAir({ x: 0, y: 45.5, z: 0 }, { x: 0, y: 1, z: 0 }),
   });
 
-  // Deterministic Sentinel Drones
+  // Pure PvP arena: no orbiting AI drones
   const drones: DroneSpawnPoint[] = [];
-  for (let i = 1; i < asteroids.length; i++) {
-    const ast = asteroids[i];
-    drones.push({
-      id: `drone_${i}`,
-      orbitCenter: { ...ast.center },
-      orbitRadius: ast.outerRadius + 13.0,
-      angle: i * 1.1,
-      height: (i % 2 === 0 ? 5 : -3),
-    });
-  }
 
   return { asteroids, pickups, drones };
 }

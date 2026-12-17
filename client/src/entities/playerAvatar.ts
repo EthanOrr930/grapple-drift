@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Assets } from '../assets/assetLoader';
 import { WEAPONS, WeaponId } from '../../../shared/lexiconData';
+import { createLastPrismBeamRig, createSentinelTitanModel } from './sentinelVisuals';
 
 export interface RemotePlayerAvatar {
   id: string;
@@ -36,6 +37,9 @@ export interface RemotePlayerAvatar {
       beamEx?: number;
       beamEy?: number;
       beamEz?: number;
+      sentinelShield?: number;
+      sentinelMaxShield?: number;
+      sentinelRegenWait?: number;
     }
   ) => void;
   dispose: () => void;
@@ -231,33 +235,10 @@ export function createRemotePlayerAvatar(
   quizRing.visible = false;
   group.add(quizRing);
 
-  // 3x Giant Sentinel Mode mesh (shown when player is spectating)
-  const sentinelGroup = new THREE.Group();
-  const sBody = new THREE.Mesh(
-    new THREE.OctahedronGeometry(3.2, 0),
-    new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      emissive: accentNum,
-      emissiveIntensity: 1.0,
-      metalness: 0.75,
-      roughness: 0.2,
-    })
-  );
-  sentinelGroup.add(sBody);
-  const sEye = new THREE.Mesh(
-    new THREE.SphereGeometry(1.3, 12, 12),
-    new THREE.MeshBasicMaterial({ color: 0xff2a85 })
-  );
-  sEye.position.z = -2.2;
-  sentinelGroup.add(sEye);
-  const sRing = new THREE.Mesh(
-    new THREE.TorusGeometry(4.4, 0.2, 8, 32),
-    new THREE.MeshBasicMaterial({ color: 0xffab00 })
-  );
-  sRing.rotation.x = Math.PI / 2;
-  sentinelGroup.add(sRing);
-  sentinelGroup.visible = false;
-  group.add(sentinelGroup);
+  // 3x Giant Sentinel Titan Mode mesh (shown when player is Sentinel Titan)
+  const titanModel = createSentinelTitanModel(accentNum);
+  titanModel.group.visible = false;
+  group.add(titanModel.group);
 
   // Generous invisible PvP hitboxes aligned to character torso & head (DoubleSide for point-blank shots)
   const hitMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
@@ -271,7 +252,7 @@ export function createRemotePlayerAvatar(
   headHitbox.userData = { isRemotePlayer: true, playerId: id, isHead: true };
   group.add(headHitbox);
 
-  const sentinelHitbox = new THREE.Mesh(new THREE.SphereGeometry(4.2, 10, 10), hitMat);
+  const sentinelHitbox = new THREE.Mesh(new THREE.SphereGeometry(3.6, 12, 12), hitMat);
   sentinelHitbox.userData = { isRemotePlayer: true, playerId: id, isHead: false };
   sentinelHitbox.visible = false;
   group.add(sentinelHitbox);
@@ -293,20 +274,8 @@ export function createRemotePlayerAvatar(
   scene.add(group);
   scene.add(grappleLine);
 
-  // 3rd-person Sentinel Prism Death Ray cylinder
-  const beamGeo = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true);
-  beamGeo.translate(0, 0.5, 0);
-  beamGeo.rotateX(Math.PI / 2);
-  const beamMat = new THREE.MeshBasicMaterial({
-    color: 0xff2a85,
-    transparent: true,
-    opacity: 0.85,
-    side: THREE.DoubleSide,
-  });
-  const beamMesh = new THREE.Mesh(beamGeo, beamMat);
-  beamMesh.visible = false;
-  beamMesh.frustumCulled = false;
-  scene.add(beamMesh);
+  // 3rd-person Terraria Last Prism multi-ray beam rig
+  const remoteBeam = createLastPrismBeamRig(scene, false);
 
   const targetPos = new THREE.Vector3();
   let targetYaw = 0;
@@ -317,10 +286,24 @@ export function createRemotePlayerAvatar(
   let currentGx = 0;
   let currentGy = 0;
   let currentGz = 0;
+  let currentBeamActive = false;
+  let currentBeamFocus = 0;
+  const currentBeamEnd = new THREE.Vector3();
+  let currentShield = 0;
+  let currentMaxShield = 0;
+  let currentRegenWait = 0;
+  let titanElapsed = 0;
   let quizPulseTime = Math.random() * Math.PI * 2;
   let lastTickMs = 0;
 
+  const beamDirTmp = new THREE.Vector3();
+  const beamRightTmp = new THREE.Vector3();
+  const beamUpTmp = new THREE.Vector3();
+  const worldUpY = new THREE.Vector3(0, 1, 0);
+  const worldFwdZ = new THREE.Vector3(0, 0, 1);
+
   const advanceVisuals = (dt: number) => {
+    titanElapsed += dt;
     if (group.position.lengthSq() < 0.0001 && targetPos.lengthSq() > 0.0001) {
       group.position.copy(targetPos);
     } else {
@@ -333,7 +316,44 @@ export function createRemotePlayerAvatar(
     group.rotation.y += diff * Math.min(1, dt * 18);
 
     if (currentSpectating) {
-      sRing.rotation.z += dt * 1.8;
+      titanModel.update(dt, titanElapsed, {
+        firing: currentBeamActive,
+        shield: currentShield,
+        maxShield: currentMaxShield,
+        regenWait: currentRegenWait,
+      });
+
+      if (group.visible && currentBeamActive) {
+        const startPt = group.position;
+        beamDirTmp.subVectors(currentBeamEnd, startPt);
+        const len = beamDirTmp.length();
+        const endPt = len > 0.25 ? currentBeamEnd : startPt.clone().add(new THREE.Vector3(0, 0, -2800));
+        if (len > 0.25) {
+          beamDirTmp.divideScalar(len);
+        } else {
+          beamDirTmp.set(-Math.sin(group.rotation.y), 0, -Math.cos(group.rotation.y)).normalize();
+        }
+        const upRef = Math.abs(beamDirTmp.y) > 0.92 ? worldFwdZ : worldUpY;
+        beamRightTmp.crossVectors(upRef, beamDirTmp).normalize();
+        beamUpTmp.crossVectors(beamDirTmp, beamRightTmp).normalize();
+        const spinAng = titanElapsed * (3.2 + 16.8 * currentBeamFocus * currentBeamFocus);
+
+        remoteBeam.update({
+          muzzlePos: startPt,
+          endPt,
+          dir: beamDirTmp,
+          right: beamRightTmp,
+          up: beamUpTmp,
+          focus: currentBeamFocus,
+          elapsed: titanElapsed,
+          spinAngle: spinAng,
+          hasHit: len > 0.25,
+        });
+      } else {
+        remoteBeam.hide();
+      }
+    } else {
+      remoteBeam.hide();
     }
 
     if (currentInQuiz && !currentSpectating) {
@@ -407,8 +427,14 @@ export function createRemotePlayerAvatar(
       currentGx = opts.gx;
       currentGy = opts.gy;
       currentGz = opts.gz;
+      currentBeamActive = isSentinel && Boolean(opts.beamActive);
+      currentBeamFocus = Math.max(0, Math.min(1, opts.beamFocus ?? 0));
+      currentBeamEnd.set(opts.beamEx || 0, opts.beamEy || 0, opts.beamEz || 0);
+      currentShield = opts.sentinelShield ?? 0;
+      currentMaxShield = opts.sentinelMaxShield ?? 0;
+      currentRegenWait = opts.sentinelRegenWait ?? 0;
 
-      sentinelGroup.visible = isSentinel;
+      titanModel.group.visible = isSentinel;
       sentinelHitbox.visible = isSentinel;
       bodyHitbox.visible = !isSentinel;
       headHitbox.visible = !isSentinel;
@@ -419,24 +445,8 @@ export function createRemotePlayerAvatar(
       if (charData) charData.root.visible = !isSentinel;
       nameSprite.position.y = isSentinel ? 4.8 : 1.05;
 
-      if (isSentinel && opts.beamActive) {
-        const endPt = new THREE.Vector3(opts.beamEx || 0, opts.beamEy || 0, opts.beamEz || 0);
-        const startPt = group.position.clone();
-        const len = startPt.distanceTo(endPt);
-        if (len > 0.5) {
-          beamMesh.visible = true;
-          beamMesh.position.copy(startPt);
-          beamMesh.lookAt(endPt);
-          const focus = opts.beamFocus ?? 0;
-          const radius = focus >= 0.85 ? 0.72 : 0.14 + focus * 0.25;
-          beamMesh.scale.set(radius, radius, len);
-          beamMat.color.setHex(focus >= 0.85 ? 0x00e5ff : accentNum);
-          beamMat.opacity = focus >= 0.85 ? 0.92 : 0.45;
-        } else {
-          beamMesh.visible = false;
-        }
-      } else {
-        beamMesh.visible = false;
+      if (!currentBeamActive) {
+        remoteBeam.hide();
       }
 
       setWeapon(opts.weaponId);
@@ -458,11 +468,10 @@ export function createRemotePlayerAvatar(
     dispose() {
       scene.remove(group);
       scene.remove(grappleLine);
-      scene.remove(beamMesh);
+      remoteBeam.dispose();
+      titanModel.dispose();
       grappleGeo.dispose();
       grappleMat.dispose();
-      beamGeo.dispose();
-      beamMat.dispose();
       walletOrbGeo.dispose();
       walletOrbMatGold.dispose();
       walletOrbMatCyan.dispose();

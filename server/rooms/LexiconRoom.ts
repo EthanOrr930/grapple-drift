@@ -13,6 +13,12 @@ import {
   WeaponId,
   parseWeaponSlots,
   serializeWeaponSlots,
+  DEFAULT_PLAYER_MAX_HP,
+  SENTINEL_MAX_HULL_HP,
+  SENTINEL_MAX_SHIELD,
+  SENTINEL_SHIELD_REGEN_DELAY,
+  SENTINEL_SHIELD_REGEN_RATE,
+  SENTINEL_BEAM_FOCUS_THRESHOLD,
 } from '../../shared/lexiconData.js';
 import {
   carveAsteroidSphere,
@@ -78,6 +84,110 @@ export class LexiconRoom extends Room {
     return { x, y, z, yaw: Math.atan2(x, z), label: 'MAIN ASTEROID (ATRIUM)' };
   }
 
+  private clearSentinelStats(p: PlayerState, restoreNormalHp: boolean) {
+    p.spectating = false;
+    p.beamActive = false;
+    p.beamFocus = 0;
+    p.sentinelShield = 0;
+    p.sentinelMaxShield = 0;
+    p.sentinelRegenWait = 0;
+    p.maxHp = DEFAULT_PLAYER_MAX_HP;
+    if (restoreNormalHp) p.hp = DEFAULT_PLAYER_MAX_HP;
+  }
+
+  private applyPlayerDamage(
+    attacker: PlayerState,
+    target: PlayerState,
+    rawDmg: number,
+    opts: { headshot: boolean; dirX: number; dirY: number; dirZ: number; isPrism: boolean }
+  ) {
+    let remainingDmg = Math.max(0.5, target.spectating ? Math.min(12, rawDmg) : rawDmg);
+    const wasSentinel = target.spectating;
+    let shieldHit = false;
+    let shieldBroken = false;
+
+    if (wasSentinel) {
+      target.sentinelRegenWait = SENTINEL_SHIELD_REGEN_DELAY;
+      if (target.sentinelShield > 0) {
+        shieldHit = true;
+        const prevShield = target.sentinelShield;
+        const absorbed = Math.min(prevShield, remainingDmg);
+        const nextShield = Math.max(0, +(prevShield - absorbed).toFixed(2));
+        target.sentinelShield = nextShield;
+        remainingDmg = +(remainingDmg - absorbed).toFixed(2);
+
+        if (prevShield > 0.01 && nextShield <= 0.01) {
+          target.sentinelShield = 0;
+          shieldBroken = true;
+          this.broadcast('sentinel_shield_break', {
+            playerId: target.id,
+            playerName: target.name,
+            x: target.x,
+            y: target.y,
+            z: target.z,
+          });
+        }
+      }
+    }
+
+    if (remainingDmg > 0) {
+      target.hp = Math.max(0, +(target.hp - remainingDmg).toFixed(2));
+    }
+
+    const targetClient = this.clients.find((c) => c.sessionId === target.id);
+    if (targetClient) {
+      targetClient.send('player_hit', {
+        attackerId: attacker.id,
+        attackerName: attacker.name,
+        dmg: rawDmg,
+        headshot: Boolean(opts.headshot),
+        dirX: opts.dirX,
+        dirY: opts.dirY,
+        dirZ: opts.dirZ,
+        shieldHit,
+        shieldBroken,
+        isSentinel: wasSentinel,
+      });
+    }
+
+    if (target.hp <= 0) {
+      const distance = Math.round(
+        Math.hypot(attacker.x - target.x, attacker.y - target.y, attacker.z - target.z)
+      );
+      attacker.score += wasSentinel ? 250 : 150;
+      attacker.tags += 1;
+
+      this.transferWalletOnKill(attacker, target, wasSentinel ? 2 : 0);
+      this.killPlayerToRespawn(
+        target,
+        opts.isPrism
+          ? wasSentinel
+            ? `PRISM VAPORIZED BY SENTINEL ${attacker.name.toUpperCase()}`
+            : `PRISM BEAMED BY SENTINEL ${attacker.name.toUpperCase()}`
+          : wasSentinel
+            ? `SENTINEL TITAN DOWNED BY ${attacker.name.toUpperCase()}`
+            : `TAGGED BY ${attacker.name.toUpperCase()}`
+      );
+
+      this.broadcast('tag_feed', {
+        attackerName: opts.isPrism ? `${attacker.name} [PRISM]` : attacker.name,
+        targetName: target.name,
+        headshot: Boolean(opts.headshot),
+        distance,
+      });
+
+      if (wasSentinel) {
+        this.broadcast('sentinel_destroyed', {
+          attackerName: attacker.name,
+          targetName: target.name,
+          x: target.x,
+          y: target.y,
+          z: target.z,
+        });
+      }
+    }
+  }
+
   private killPlayerToRespawn(target: PlayerState, reason: string) {
     const targetClient = this.clients.find((c) => c.sessionId === target.id);
     if (this.activeQuizzes.delete(target.id)) {
@@ -85,15 +195,12 @@ export class LexiconRoom extends Room {
       targetClient?.send('quiz_cancel', {});
     }
 
-    target.spectating = false;
-    target.beamActive = false;
-    target.beamFocus = 0;
+    this.clearSentinelStats(target, false);
     target.weaponId = 'pulse';
     target.specialWeaponId = '';
     target.weaponSlots = 'pulse,,';
     target.activeSlot = 0;
     target.weaponExpiresAt = 0;
-    target.maxHp = 6;
     target.hp = 0;
     target.grappleActive = false;
     target.respawnUntil = Date.now() + 5000;
@@ -350,45 +457,13 @@ export class LexiconRoom extends Room {
         }
 
         const rawDmg = Math.max(1, Math.min(18, Number(data.dmg) || 1));
-        const dmg = target.spectating ? (rawDmg >= 6 ? 2 : 1) : rawDmg;
-        target.hp = Math.max(0, target.hp - dmg);
-
-        const targetClient = this.clients.find((c) => c.sessionId === target.id);
-        if (targetClient) {
-          targetClient.send('player_hit', {
-            attackerId: attacker.id,
-            attackerName: attacker.name,
-            dmg,
-            headshot: Boolean(data.headshot),
-            dirX: Number(data.dirX) || 0,
-            dirY: Number(data.dirY) || 0,
-            dirZ: Number(data.dirZ) || 0,
-          });
-        }
-
-        if (target.hp <= 0) {
-          const distance = Math.round(
-            Math.hypot(attacker.x - target.x, attacker.y - target.y, attacker.z - target.z)
-          );
-          const wasSentinel = target.spectating;
-          attacker.score += 150;
-          attacker.tags += 1;
-
-          this.transferWalletOnKill(attacker, target, wasSentinel ? 2 : 0);
-          this.killPlayerToRespawn(
-            target,
-            wasSentinel
-              ? `SENTINEL DOWNED BY ${attacker.name.toUpperCase()}`
-              : `TAGGED BY ${attacker.name.toUpperCase()}`
-          );
-
-          this.broadcast('tag_feed', {
-            attackerName: attacker.name,
-            targetName: target.name,
-            headshot: Boolean(data.headshot),
-            distance,
-          });
-        }
+        this.applyPlayerDamage(attacker, target, rawDmg, {
+          headshot: Boolean(data.headshot),
+          dirX: Number(data.dirX) || 0,
+          dirY: Number(data.dirY) || 0,
+          dirZ: Number(data.dirZ) || 0,
+          isPrism: false,
+        });
       }
     );
 
@@ -444,8 +519,11 @@ export class LexiconRoom extends Room {
         if (pk.subType === 'sentinel') {
           pk.cooldownUntil = now + 30000;
           p.spectating = true;
-          p.hp = 2;
-          p.maxHp = 2;
+          p.hp = SENTINEL_MAX_HULL_HP;
+          p.maxHp = SENTINEL_MAX_HULL_HP;
+          p.sentinelShield = SENTINEL_MAX_SHIELD;
+          p.sentinelMaxShield = SENTINEL_MAX_SHIELD;
+          p.sentinelRegenWait = 0;
           p.beamActive = false;
           p.beamFocus = 0;
           p.grappleActive = false;
@@ -464,11 +542,7 @@ export class LexiconRoom extends Room {
     this.onMessage('sentinel_expire', (client, data?: { x?: number; y?: number; z?: number }) => {
       const p = this.state.players.get(client.sessionId);
       if (!p || !p.spectating || this.isDead(p)) return;
-      p.spectating = false;
-      p.beamActive = false;
-      p.beamFocus = 0;
-      p.maxHp = 6;
-      p.hp = 6;
+      this.clearSentinelStats(p, true);
       p.grappleActive = false;
       if (data && Number.isFinite(data.x) && Number.isFinite(data.y) && Number.isFinite(data.z)) {
         p.x = Number(data.x);
@@ -526,7 +600,7 @@ export class LexiconRoom extends Room {
       const now = Date.now();
       const p = this.state.players.get(client.sessionId);
       const target = data?.targetId ? this.state.players.get(data.targetId) : undefined;
-      if (!p || !p.spectating || !p.beamActive || p.beamFocus < 0.85 || this.isDead(p, now)) return;
+      if (!p || !p.spectating || !p.beamActive || p.beamFocus < SENTINEL_BEAM_FOCUS_THRESHOLD || this.isDead(p, now)) return;
       if (!target || target.id === p.id || this.isDead(target, now)) return;
 
       if (now < target.invulnUntil) return;
@@ -535,42 +609,13 @@ export class LexiconRoom extends Room {
         return;
       }
 
-      const dmg = target.spectating ? 1 : 2;
-      target.hp = Math.max(0, target.hp - dmg);
-      const targetClient = this.clients.find((c) => c.sessionId === target.id);
-      if (targetClient) {
-        targetClient.send('player_hit', {
-          attackerId: p.id,
-          attackerName: p.name,
-          dmg,
-          headshot: false,
-          dirX: 0,
-          dirY: 0.2,
-          dirZ: 0,
-        });
-      }
-
-      if (target.hp <= 0) {
-        const dist = Math.round(Math.hypot(p.x - target.x, p.y - target.y, p.z - target.z));
-        const wasSentinel = target.spectating;
-        p.score += 150;
-        p.tags += 1;
-
-        this.transferWalletOnKill(p, target, wasSentinel ? 2 : 0);
-        this.killPlayerToRespawn(
-          target,
-          wasSentinel
-            ? `PRISM VAPORIZED BY SENTINEL ${p.name.toUpperCase()}`
-            : `PRISM BEAMED BY SENTINEL ${p.name.toUpperCase()}`
-        );
-
-        this.broadcast('tag_feed', {
-          attackerName: `${p.name} [PRISM]`,
-          targetName: target.name,
-          headshot: false,
-          distance: dist,
-        });
-      }
+      this.applyPlayerDamage(p, target, 2.6, {
+        headshot: false,
+        dirX: 0,
+        dirY: 0.2,
+        dirZ: 0,
+        isPrism: true,
+      });
     });
 
     this.onMessage('damage_drone', (client, data: { droneId: string; dmg?: number }) => {
@@ -591,10 +636,10 @@ export class LexiconRoom extends Room {
 
     this.onMessage(
       'carve_asteroid',
-      (client, data: { astIndex: number; x: number; y: number; z: number; r?: number }) => {
+      (client, data: { astIndex: number; x: number; y: number; z: number; r?: number; nx?: number; ny?: number; nz?: number }) => {
         const p = this.state.players.get(client.sessionId);
         const now = Date.now();
-        if (!p || !p.spectating || !p.beamActive || p.beamFocus < 0.85 || this.isDead(p, now)) return;
+        if (!p || !p.spectating || !p.beamActive || p.beamFocus < SENTINEL_BEAM_FOCUS_THRESHOLD || this.isDead(p, now)) return;
         if (now - (this.lastCarveAt.get(p.id) || 0) < 180) return;
 
         const astIndex = Number(data?.astIndex);
@@ -606,12 +651,15 @@ export class LexiconRoom extends Room {
         const z = Number(data?.z);
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
 
+        const nx = Number.isFinite(Number(data?.nx)) ? Number(data.nx) : 0;
+        const ny = Number.isFinite(Number(data?.ny)) ? Number(data.ny) : 1;
+        const nz = Number.isFinite(Number(data?.nz)) ? Number(data.nz) : 0;
+
         const r = Math.max(1.8, Math.min(3.5, Number(data?.r) || 3.2));
         if (carveAsteroidSphere(ast, x, y, z, r)) {
           this.lastCarveAt.set(p.id, now);
-          const carve = { astIndex, x, y, z, r };
-          this.asteroidCarves.push(carve);
-          this.broadcast('asteroid_carve', carve);
+          this.asteroidCarves.push({ astIndex, x, y, z, r });
+          this.broadcast('asteroid_carve', { astIndex, x, y, z, r, nx, ny, nz });
         }
       }
     );
@@ -792,9 +840,7 @@ export class LexiconRoom extends Room {
     this.roundIntermissionUntil = withCountdown ? now + 5000 : 0;
     let slot = 0;
     this.state.players.forEach((p: PlayerState) => {
-      p.spectating = false;
-      p.beamActive = false;
-      p.beamFocus = 0;
+      this.clearSentinelStats(p, false);
       p.inQuiz = false;
       p.score = 0;
       p.tags = 0;
@@ -807,7 +853,6 @@ export class LexiconRoom extends Room {
       p.carriedTheme = '';
       p.carriedFit = 0;
       p.carriedColor = '';
-      p.maxHp = 6;
       p.weaponId = 'pulse';
       p.specialWeaponId = '';
       p.weaponSlots = 'pulse,,';
@@ -833,7 +878,7 @@ export class LexiconRoom extends Room {
           });
         }
       } else {
-        p.hp = 6;
+        p.hp = DEFAULT_PLAYER_MAX_HP;
         p.respawnUntil = 0;
         this.pendingSpawnMode.delete(p.id);
       }
@@ -963,12 +1008,8 @@ export class LexiconRoom extends Room {
       if (p.respawnUntil > 0 && now >= p.respawnUntil) {
         this.pendingSpawnMode.delete(p.id);
         const sp = this.getAtriumSpawn(atriumSlot++);
-        p.spectating = false;
-        p.beamActive = false;
-        p.beamFocus = 0;
+        this.clearSentinelStats(p, true);
         p.inQuiz = false;
-        p.maxHp = 6;
-        p.hp = 6;
         p.respawnUntil = 0;
         p.invulnUntil = now + 2000;
         p.x = sp.x;
@@ -986,6 +1027,23 @@ export class LexiconRoom extends Room {
             label: sp.label,
           });
         }
+      }
+    });
+
+    // Titanfall-style Sentinel shield regeneration (5.0s out of combat before recharging)
+    this.state.players.forEach((p: PlayerState) => {
+      if (!p.spectating || this.isDead(p, now) || p.sentinelMaxShield <= 0.01) return;
+      if (p.sentinelShield < p.sentinelMaxShield) {
+        if (p.sentinelRegenWait > 0) {
+          p.sentinelRegenWait = Math.max(0, +(p.sentinelRegenWait - dt).toFixed(2));
+        } else {
+          p.sentinelShield = Math.min(
+            p.sentinelMaxShield,
+            +(p.sentinelShield + SENTINEL_SHIELD_REGEN_RATE * dt).toFixed(2)
+          );
+        }
+      } else {
+        p.sentinelRegenWait = 0;
       }
     });
 
