@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Client, Room } from '@colyseus/sdk';
 import { Assets } from './assets/assetLoader';
 import {
+  AnimatedProp,
   BuiltAsteroid,
   buildAtriumFixtures,
   buildEnvironmentalDetails,
@@ -25,7 +26,7 @@ renderer.toneMappingExposure = 1.1;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x050811);
-const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.2, 1000);
+const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.2, 3500);
 
 scene.add(new THREE.HemisphereLight(0x8ec5ff, 0x0b1020, 0.7));
 const sun = new THREE.DirectionalLight(0xffffff, 0.9);
@@ -40,6 +41,7 @@ scene.add(worldGroup);
 let builtSeed = -1;
 const tokenVisuals = new Map<string, TokenVisual>();
 const remotePlayers = new Map<string, RemotePlayerAvatar>();
+let projAnimatedProps: AnimatedProp[] = [];
 let room: Room<LexiconRoomState> | null = null;
 
 function rebuildArena(seed: number) {
@@ -49,6 +51,7 @@ function rebuildArena(seed: number) {
     const obj = worldGroup.children[0];
     worldGroup.remove(obj);
   }
+  projAnimatedProps = [];
   const data = generateWorldData(seed);
   const built: BuiltAsteroid[] = data.asteroids.map((a) => {
     const geo = buildMarchingCubesGeometry(a.field, a.N, a.voxelSize, a.center);
@@ -57,9 +60,8 @@ function rebuildArena(seed: number) {
     worldGroup.add(mesh);
     return { ...a, mesh };
   });
-  const anims: never[] = [];
-  buildAtriumFixtures(worldGroup, built, anims);
-  buildEnvironmentalDetails(worldGroup, built, anims, seed);
+  buildAtriumFixtures(worldGroup, built, projAnimatedProps);
+  buildEnvironmentalDetails(worldGroup, built, projAnimatedProps, seed);
 }
 
 function showBanner(msg: string) {
@@ -144,6 +146,9 @@ async function init() {
         name: p.name, colorHex: p.colorHex, spectating: alive && p.spectating,
         beamActive: alive && p.beamActive, beamFocus: p.beamFocus,
         beamEx: p.beamEx, beamEy: p.beamEy, beamEz: p.beamEz,
+        sentinelShield: p.sentinelShield,
+        sentinelMaxShield: p.sentinelMaxShield,
+        sentinelRegenWait: p.sentinelRegenWait,
       });
     });
 
@@ -208,6 +213,22 @@ function animate() {
   const ang = elapsed * 0.14;
   camera.position.set(Math.cos(ang) * 165, 58 + Math.sin(elapsed * 0.2) * 16, Math.sin(ang) * 165);
   camera.lookAt(0, 0, 0);
+
+  remotePlayers.forEach((rp) => {
+    if (rp.group.visible) rp.tick(dt);
+  });
+
+  for (const ap of projAnimatedProps) {
+    if (ap.rotSpeed) {
+      ap.mesh.rotation.x += ap.rotSpeed.x * dt;
+      ap.mesh.rotation.y += ap.rotSpeed.y * dt;
+      ap.mesh.rotation.z += ap.rotSpeed.z * dt;
+    }
+    if (ap.bobAmp && ap.bobSpeed !== undefined) {
+      const base = ap.baseY ?? 0;
+      ap.mesh.position.y = base + Math.sin(elapsed * ap.bobSpeed + (ap.bobPhase ?? 0)) * ap.bobAmp;
+    }
+  }
 
   tokenVisuals.forEach((tv) => {
     tv.group.rotation.y += dt * 1.4;

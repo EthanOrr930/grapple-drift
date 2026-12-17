@@ -6,6 +6,9 @@ import {
   WEAPONS,
   WeaponId,
   parseWeaponSlots,
+  SENTINEL_MAX_FUEL,
+  SENTINEL_BEAM_FOCUS_THRESHOLD,
+  SENTINEL_BEAM_MAX_RANGE,
 } from '../../shared/lexiconData';
 import {
   carveAsteroidSphere,
@@ -51,6 +54,7 @@ import {
   sharedLightUniforms,
 } from './world/asteroidWorld';
 import { createRemotePlayerAvatar, RemotePlayerAvatar } from './entities/playerAvatar';
+import { createFirstPersonSentinelRig, createLastPrismBeamRig } from './entities/sentinelVisuals';
 import { generateWeaponIcons } from './ui/weaponIcons';
 
 // ---------------------------------------------------------------------------
@@ -66,7 +70,7 @@ renderer.toneMappingExposure = 1.1;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x050811);
 
-const camera = new THREE.PerspectiveCamera(80, window.innerWidth / window.innerHeight, 0.12, 1000);
+const camera = new THREE.PerspectiveCamera(80, window.innerWidth / window.innerHeight, 0.12, 3500);
 scene.add(camera);
 
 scene.add(new THREE.HemisphereLight(0x9be7ff, 0x0b1020, 0.72));
@@ -152,7 +156,25 @@ const droneVisuals = new Map<string, DroneVisual>();
 const remotePlayers = new Map<string, RemotePlayerAvatar>();
 
 const tracers: Array<{ line: THREE.Line; life: number }> = [];
-const particles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
+const particles: Array<{
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife?: number;
+  gravity?: number;
+  rotSpeed?: number;
+  rotAxis?: THREE.Vector3;
+  scaleVec?: THREE.Vector3;
+}> = [];
+const shockwaveRings: Array<{
+  ring: THREE.Mesh;
+  flash: THREE.Mesh;
+  light: THREE.PointLight;
+  baseIntensity: number;
+  age: number;
+  duration: number;
+  maxRadius: number;
+}> = [];
 interface DepositExplosionShard {
   mesh: THREE.Mesh;
   vel: THREE.Vector3;
@@ -216,56 +238,29 @@ function isLocalRespawning(): boolean {
   return gameMode === 'ctf' && localRespawnUntil > Date.now();
 }
 
-// Giant Sentinel Powerup Last-Prism Death Ray state (10s savable fuel)
-let beamFuel = 10.0;
-const BEAM_MAX_FUEL = 10.0;
+// Giant Sentinel Titan Last-Prism Death Ray state (18s savable fuel, infinite range)
+let beamFuel = SENTINEL_MAX_FUEL;
+const BEAM_MAX_FUEL = SENTINEL_MAX_FUEL;
 let beamFiring = false;
 let beamFocus = 0.0;
+let prismSpinAngle = 0.0;
+let wasBeamFocused = false;
 let beamHitTimer = 0.0;
 let beamCarveTimer = 0.0;
 let beamSyncTimer = 0.0;
+let beamImpactSparkTimer = 0.0;
 let sentinelGraceUntil = 0;
 
-// First-person Last Prism visuals (5 converging rainbow beams + central Death Ray)
-const prismGroup = new THREE.Group();
-scene.add(prismGroup);
-const prismColors = [0x00e5ff, 0xff2a85, 0xffab00, 0x00e676, 0xa855f7];
-const prismSubLines: THREE.Line[] = prismColors.map((col) => {
-  const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
-  const m = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.9 });
-  const l = new THREE.Line(g, m);
-  l.frustumCulled = false;
-  prismGroup.add(l);
-  return l;
-});
-const prismCoreGeo = new THREE.CylinderGeometry(1, 1, 1, 12, 1, true);
-prismCoreGeo.translate(0, 0.5, 0);
-prismCoreGeo.rotateX(Math.PI / 2);
-const prismCoreMat = new THREE.MeshBasicMaterial({
-  color: 0xffffff,
-  transparent: true,
-  opacity: 0.92,
-  side: THREE.DoubleSide,
-});
-const prismCoreMesh = new THREE.Mesh(prismCoreGeo, prismCoreMat);
-prismCoreMesh.frustumCulled = false;
-prismGroup.add(prismCoreMesh);
-const prismOuterMat = new THREE.MeshBasicMaterial({
-  color: 0x00e5ff,
-  transparent: true,
-  opacity: 0.42,
-  side: THREE.DoubleSide,
-});
-const prismOuterMesh = new THREE.Mesh(prismCoreGeo, prismOuterMat);
-prismOuterMesh.frustumCulled = false;
-prismGroup.add(prismOuterMesh);
-prismGroup.visible = false;
+// First-person Sentinel prism rig + 6-ray Last Prism volumetric beam
+const fpSentinelRig = createFirstPersonSentinelRig(camera);
+const fpPrismBeam = createLastPrismBeamRig(scene, true);
 
 function stopSentinelBeam() {
   const wasFiring = beamFiring;
   beamFiring = false;
   beamFocus = 0;
-  prismGroup.visible = false;
+  wasBeamFocused = false;
+  fpPrismBeam.hide();
   if (wasFiring) {
     room?.send('beam_state', { active: false, focus: 0, ex: 0, ey: 0, ez: 0 });
   }
@@ -500,6 +495,145 @@ function spawnImpactParticles(pos: THREE.Vector3, colorHex: number, count = 8) {
   }
 }
 
+const carveChunkGeo = new THREE.BoxGeometry(1, 1, 1);
+const asteroidChunkMats = new Map<
+  number,
+  { rock: THREE.MeshStandardMaterial; vein: THREE.MeshStandardMaterial }
+>();
+
+function getAsteroidChunkMaterials(astColorNum: number) {
+  let entry = asteroidChunkMats.get(astColorNum);
+  if (entry) return entry;
+
+  const rockBase = new THREE.Color(0x111622);
+  const accent = new THREE.Color(astColorNum);
+  const rock = new THREE.MeshStandardMaterial({
+    color: rockBase.clone().lerp(accent, 0.3),
+    emissive: accent.clone().multiplyScalar(0.45),
+    roughness: 0.42,
+    metalness: 0.25,
+  });
+  const vein = new THREE.MeshStandardMaterial({
+    color: rockBase.clone().lerp(accent, 0.78),
+    emissive: accent.clone().multiplyScalar(1.85),
+    roughness: 0.22,
+    metalness: 0.55,
+  });
+  entry = { rock, vein };
+  asteroidChunkMats.set(astColorNum, entry);
+  return entry;
+}
+
+function spawnShockwaveRing(
+  pos: THREE.Vector3,
+  normal: THREE.Vector3,
+  colorHex: number,
+  maxRadius: number,
+  duration = 0.32
+) {
+  const nrm = normal.lengthSq() > 0.001 ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(1.0, 0.14, 8, 32),
+    new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  ring.position.copy(pos).addScaledVector(nrm, 0.15);
+  ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), nrm);
+  scene.add(ring);
+
+  const flash = new THREE.Mesh(
+    new THREE.SphereGeometry(0.65, 10, 10),
+    new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.75,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  flash.position.copy(pos).addScaledVector(nrm, 0.25);
+  scene.add(flash);
+
+  const baseIntensity = 16;
+  const light = new THREE.PointLight(colorHex, baseIntensity, 24);
+  light.position.copy(pos).addScaledVector(nrm, 0.6);
+  scene.add(light);
+
+  shockwaveRings.push({
+    ring,
+    flash,
+    light,
+    baseIntensity,
+    age: 0,
+    duration,
+    maxRadius,
+  });
+}
+
+function spawnAsteroidCarveChunks(
+  pos: THREE.Vector3,
+  normal: THREE.Vector3,
+  astColorNum: number,
+  radius: number
+) {
+  const mats = getAsteroidChunkMaterials(astColorNum);
+  const nrm = normal.lengthSq() > 0.001 ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+  const radiusScale = Math.max(0.7, Math.min(1.6, radius / 3.2));
+
+  for (let i = 0; i < 18; i++) {
+    const scaleVec = new THREE.Vector3(
+      (0.75 + Math.random() * 0.6) * (0.55 + Math.random() * 1.1) * radiusScale,
+      (0.65 + Math.random() * 0.6) * (0.55 + Math.random() * 1.1) * radiusScale,
+      (0.75 + Math.random() * 0.6) * (0.55 + Math.random() * 1.1) * radiusScale
+    );
+    const m = new THREE.Mesh(carveChunkGeo, i % 10 < 3 ? mats.vein : mats.rock);
+    m.position
+      .copy(pos)
+      .addScaledVector(nrm, 0.35)
+      .add(
+        new THREE.Vector3(
+          (Math.random() - 0.5) * radius * 0.9,
+          (Math.random() - 0.5) * radius * 0.9,
+          (Math.random() - 0.5) * radius * 0.9
+        )
+      );
+    m.rotation.set(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
+    m.scale.copy(scaleVec);
+    scene.add(m);
+
+    const life = 1.25 + Math.random() * 0.9;
+    const outSpeed = 7 + Math.random() * 10;
+    const randVel = new THREE.Vector3(
+      Math.random() - 0.5,
+      Math.random() - 0.5,
+      Math.random() - 0.5
+    )
+      .normalize()
+      .multiplyScalar(5 + Math.random() * 8);
+
+    particles.push({
+      mesh: m,
+      vel: nrm.clone().multiplyScalar(outSpeed).add(randVel),
+      life,
+      maxLife: life,
+      gravity: 5.5,
+      rotSpeed: 4 + Math.random() * 6,
+      rotAxis: new THREE.Vector3(
+        Math.random() - 0.5,
+        Math.random() - 0.5,
+        Math.random() - 0.5
+      ).normalize(),
+      scaleVec,
+    });
+  }
+
+  spawnImpactParticles(pos.clone().addScaledVector(nrm, 0.25), astColorNum, 10);
+  spawnShockwaveRing(pos, nrm, astColorNum, radius * 1.45, 0.28);
+}
+
 function spawnDepositExplosion(pos: THREE.Vector3, points: number, colorHex: string, burstScale = 2) {
   const primaryNum = parseInt(colorHex.replace('#', ''), 16) || 0xffab00;
   const coinGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.055, 8);
@@ -617,13 +751,27 @@ function buildArenaFromSeed(seed: number) {
   crystalMeshes = buildEnvironmentalDetails(worldGroup, asteroids, animatedProps, seed);
 }
 
-function applyAsteroidCarve(astIndex: number, wx: number, wy: number, wz: number, radius: number) {
+function applyAsteroidCarve(
+  astIndex: number,
+  wx: number,
+  wy: number,
+  wz: number,
+  radius: number,
+  spawnFx = true,
+  normal?: THREE.Vector3
+) {
   const a = asteroids[astIndex];
   if (!a || a.isCenter) return;
   if (!carveAsteroidSphere(a, wx, wy, wz, radius)) return;
   const newGeo = buildMarchingCubesGeometry(a.field, a.N, a.voxelSize, a.center);
   a.mesh.geometry.dispose();
   a.mesh.geometry = newGeo;
+  if (spawnFx) {
+    const fxPos = new THREE.Vector3(wx, wy, wz);
+    const fallbackNrm = fxPos.clone().sub(new THREE.Vector3(a.center.x, a.center.y, a.center.z)).normalize();
+    const fxNormal = normal && normal.lengthSq() > 0.001 ? normal : fallbackNrm;
+    spawnAsteroidCarveChunks(fxPos, fxNormal, a.color, radius);
+  }
 }
 
 function startGauntletMode() {
@@ -1046,11 +1194,18 @@ async function connectLAN() {
     }
   });
 
-  room.onMessage('asteroid_carve', (d: { astIndex: number; x: number; y: number; z: number; r: number }) => {
-    if (gameMode === 'ctf') {
-      applyAsteroidCarve(d.astIndex, d.x, d.y, d.z, d.r);
+  room.onMessage(
+    'asteroid_carve',
+    (d: { astIndex: number; x: number; y: number; z: number; r: number; nx?: number; ny?: number; nz?: number }) => {
+      if (gameMode === 'ctf') {
+        const normal =
+          typeof d.nx === 'number' && typeof d.ny === 'number' && typeof d.nz === 'number'
+            ? new THREE.Vector3(d.nx, d.ny, d.nz)
+            : undefined;
+        applyAsteroidCarve(d.astIndex, d.x, d.y, d.z, d.r, true, normal);
+      }
     }
-  });
+  );
 
   room.onMessage(
     'asteroid_carves_sync',
@@ -1197,14 +1352,65 @@ async function connectLAN() {
     }
   );
 
-  room.onMessage('player_hit', (d: { attackerName: string; headshot: boolean; dirX: number; dirY: number; dirZ: number }) => {
-    player.damagePulse = 1.0;
-    AudioFX.damage();
-    player.vel.x += (d.dirX || 0) * 14;
-    player.vel.y += 4.5;
-    player.vel.z += (d.dirZ || 0) * 14;
-    showBanner(`HIT BY ${d.attackerName.toUpperCase()}${d.headshot ? ' (HEADSHOT!)' : ''}`, '#ff2a85', 1.8);
-  });
+  room.onMessage(
+    'player_hit',
+    (d: {
+      attackerName: string;
+      headshot: boolean;
+      dirX: number;
+      dirY: number;
+      dirZ: number;
+      shieldHit?: boolean;
+      shieldBroken?: boolean;
+      isSentinel?: boolean;
+    }) => {
+      player.damagePulse = 1.0;
+      if (d.shieldBroken) {
+        AudioFX.shieldBreak();
+      } else {
+        AudioFX.damage();
+      }
+      const horizKick = d.isSentinel || isSpectating ? 3.5 : 14;
+      const vertKick = d.isSentinel || isSpectating ? 1.2 : 4.5;
+      player.vel.x += (d.dirX || 0) * horizKick;
+      player.vel.y += vertKick;
+      player.vel.z += (d.dirZ || 0) * horizKick;
+      if (d.shieldBroken) {
+        showBanner('SENTINEL SHIELD BROKEN! STAY OUT OF FIRE FOR 5s TO REGENERATE', '#ff2a85', 2.4);
+      } else {
+        showBanner(
+          `${d.shieldHit ? 'SHIELD ' : ''}HIT BY ${d.attackerName.toUpperCase()}${d.headshot ? ' (HEADSHOT!)' : ''}`,
+          d.shieldHit ? '#00e5ff' : '#ff2a85',
+          1.8
+        );
+      }
+    }
+  );
+
+  room.onMessage(
+    'sentinel_shield_break',
+    (d: { playerId: string; playerName: string; x: number; y: number; z: number }) => {
+      AudioFX.shieldBreak();
+      const p = new THREE.Vector3(d.x, d.y, d.z);
+      spawnImpactParticles(p, 0x00e5ff, 22);
+      spawnShockwaveRing(p, new THREE.Vector3(0, 1, 0), 0x00e5ff, 9.5, 0.36);
+      if (d.playerId !== room?.sessionId) {
+        showBanner(`SENTINEL SHIELD BROKEN (${d.playerName.toUpperCase()})!`, '#00e5ff', 2.2);
+      }
+    }
+  );
+
+  room.onMessage(
+    'sentinel_destroyed',
+    (d: { attackerName: string; targetName: string; x: number; y: number; z: number }) => {
+      AudioFX.sentinelExplode();
+      const p = new THREE.Vector3(d.x, d.y, d.z);
+      spawnImpactParticles(p, 0xffab00, 26);
+      spawnImpactParticles(p, 0x00e5ff, 18);
+      spawnShockwaveRing(p, new THREE.Vector3(0, 1, 0), 0xffab00, 14, 0.48);
+      showBanner(`SENTINEL TITAN DESTROYED BY ${d.attackerName.toUpperCase()} (+250 PTS)!`, '#00e5ff', 3.4);
+    }
+  );
 
   room.onMessage('immune_hit', () => {
     showBanner('ATRIUM SAFE DOME — PVP DISABLED', '#00e5ff', 1.6);
@@ -1334,7 +1540,11 @@ async function connectLAN() {
         }
       } else if (d.subType === 'sentinel') {
       sentinelGraceUntil = 0;
-      showBanner('SENTINEL CORE ACTIVE // 10s PRISM (RELEASE LMB TO SAVE FUEL)', '#ffab00', 3.5);
+      showBanner(
+        `SENTINEL TITAN ONLINE // ${BEAM_MAX_FUEL}s LAST PRISM (RELEASE LMB TO SAVE FUEL)`,
+        '#ffab00',
+        3.5
+      );
     } else if (d.subType === 'overdrive') {
       showBanner('OVERDRIVE ACTIVE // 2X FIRE RATE (15s)', '#ff2a85', 2.5);
     } else {
@@ -1409,9 +1619,10 @@ async function connectLAN() {
         }
         beamFiring = false;
         beamFocus = 0;
+        wasBeamFocused = false;
         beamFuel = BEAM_MAX_FUEL;
-        prismGroup.visible = false;
-        showBanner('SENTINEL CORE ACTIVE — [WASD/SPACE/C] FLY · [LMB] PRISM (RELEASE TO SAVE FUEL)', '#ffab00', 4.5);
+        fpPrismBeam.hide();
+        showBanner('SENTINEL TITAN ONLINE — [WASD/SPACE/C] FLY · [LMB] LAST PRISM (INFINITE RANGE)', '#ffab00', 4.5);
       } else if (wasSpectating && !isSpectating) {
         stopSentinelBeam();
         gunGroup.visible = !isLocalRespawning();
@@ -1551,6 +1762,9 @@ async function connectLAN() {
         name: p.name, colorHex: p.colorHex, spectating: alive && p.spectating,
         beamActive: alive && p.beamActive, beamFocus: p.beamFocus,
         beamEx: p.beamEx, beamEy: p.beamEy, beamEz: p.beamEz,
+        sentinelShield: p.sentinelShield,
+        sentinelMaxShield: p.sentinelMaxShield,
+        sentinelRegenWait: p.sentinelRegenWait,
       });
     });
     spectateExtractedCount = extCount;
@@ -1900,7 +2114,101 @@ function updateHUD() {
     compass.innerHTML = '';
   }
 
-  // HP pips
+  // Top Sentinel Titan Bossbar (shown globally whenever any alive Sentinel Titan is active)
+  const bossBarEl = document.getElementById('sentinel-bossbar');
+  const hudRootEl = document.getElementById('hud');
+  if (bossBarEl && hudRootEl) {
+    let titan: {
+      isSelf: boolean;
+      name: string;
+      hp: number;
+      maxHp: number;
+      shield: number;
+      maxShield: number;
+      regenWait: number;
+    } | null = null;
+
+    if (room && gameMode === 'ctf') {
+      const nowBossMs = Date.now();
+      const me = room.state.players.get(room.sessionId);
+      if (me && me.spectating && me.hp > 0 && me.respawnUntil <= nowBossMs) {
+        titan = {
+          isSelf: true,
+          name: me.name,
+          hp: me.hp,
+          maxHp: Math.max(0.01, me.maxHp),
+          shield: me.sentinelShield ?? 0,
+          maxShield: Math.max(0.01, me.sentinelMaxShield ?? 0),
+          regenWait: me.sentinelRegenWait ?? 0,
+        };
+      } else {
+        room.state.players.forEach((p, id) => {
+          if (titan || id === room?.sessionId) return;
+          if (p.spectating && p.hp > 0 && p.respawnUntil <= nowBossMs) {
+            titan = {
+              isSelf: false,
+              name: p.name,
+              hp: p.hp,
+              maxHp: Math.max(0.01, p.maxHp),
+              shield: p.sentinelShield ?? 0,
+              maxShield: Math.max(0.01, p.sentinelMaxShield ?? 0),
+              regenWait: p.sentinelRegenWait ?? 0,
+            };
+          }
+        });
+      }
+    }
+
+    if (titan) {
+      bossBarEl.style.display = 'block';
+      hudRootEl.classList.add('bossbar-active');
+      const hpFrac = Math.max(0, Math.min(1, titan.hp / titan.maxHp));
+      const shFrac = Math.max(0, Math.min(1, titan.shield / titan.maxShield));
+      const shieldFull = titan.shield >= titan.maxShield - 0.05;
+      const recharging = !shieldFull && titan.regenWait <= 0.05;
+      const shieldBroken = titan.shield <= 0.05;
+
+      const titleEl = document.getElementById('sboss-title')!;
+      const badgeEl = document.getElementById('sboss-badge')!;
+      const valsEl = document.getElementById('sboss-vals')!;
+      const shFillEl = document.getElementById('sboss-shield-fill') as HTMLElement;
+      const hullFillEl = document.getElementById('sboss-hull-fill') as HTMLElement;
+
+      titleEl.textContent = titan.isSelf
+        ? 'SENTINEL TITAN // ACTIVE (YOU)'
+        : `SENTINEL TITAN // ${titan.name.toUpperCase()}`;
+      valsEl.textContent = `HULL ${Math.ceil(titan.hp)}/${Math.round(titan.maxHp)} · SHD ${Math.ceil(titan.shield)}/${Math.round(titan.maxShield)}`;
+
+      badgeEl.className = 'sboss-badge';
+      shFillEl.className = 'sboss-shield-fill';
+      if (shieldFull) {
+        badgeEl.textContent = 'SHIELD ONLINE';
+      } else if (recharging) {
+        badgeEl.textContent = 'SHIELD RECHARGING';
+        badgeEl.classList.add('recharging');
+        shFillEl.classList.add('recharging');
+      } else if (shieldBroken) {
+        badgeEl.textContent = `SHIELD BROKEN (${Math.max(0, titan.regenWait).toFixed(1)}s)`;
+        badgeEl.classList.add('broken');
+        shFillEl.classList.add('broken');
+      } else {
+        badgeEl.textContent = `SHIELD REGEN IN ${Math.max(0, titan.regenWait).toFixed(1)}s`;
+        badgeEl.classList.add('waiting');
+      }
+
+      shFillEl.style.width = `${(shFrac * 100).toFixed(1)}%`;
+      hullFillEl.style.width = `${(hpFrac * 100).toFixed(1)}%`;
+      hullFillEl.classList.toggle('critical', hpFrac < 0.35);
+      bossBarEl.classList.toggle('critical', shieldBroken || hpFrac < 0.35);
+    } else {
+      bossBarEl.style.display = 'none';
+      hudRootEl.classList.remove('bossbar-active');
+    }
+  }
+
+  // HP pips (hidden when piloting Sentinel Titan; bossbar displays hull + shield)
+  const hpRowEl = document.getElementById('hp-row') as HTMLElement | null;
+  if (hpRowEl) hpRowEl.style.display = isSpectating ? 'none' : 'flex';
   const hpPips = document.querySelectorAll('#hp-row .hp-pip');
   hpPips.forEach((el, idx) => el.classList.toggle('on', idx < player.hp));
 
@@ -2491,7 +2799,8 @@ function animate() {
   const respawning = isLocalRespawning();
 
   if (respawning) {
-    prismGroup.visible = false;
+    fpSentinelRig.update(false, false, 0, dt, elapsed);
+    fpPrismBeam.hide();
     gunGroup.visible = false;
     grappleLine.visible = false;
     muzzleFlashMesh.visible = false;
@@ -2516,99 +2825,9 @@ function animate() {
       const flySpeed = isActionDown('sprint') ? 36.0 : 22.0;
       player.vel.lerp(fly.multiplyScalar(flySpeed), Math.min(1, dt * 10));
 
-      // Last Prism Death Ray firing, recoil, focus, and hitscan damage (10s savable fuel)
-      if (beamFiring && beamFuel > 0) {
-        beamFuel = Math.max(0, beamFuel - dt);
-        beamFocus = Math.min(1.0, beamFocus + dt * 1.18);
+      const firingActive = beamFiring && beamFuel > 0;
+      if (firingActive) {
         player.vel.addScaledVector(fwd, -11.5 * dt);
-        player.recoil = 0.28;
-
-        const rayStart = player.pos.clone().add(new THREE.Vector3(0, -0.3, 0)).addScaledVector(fwd, 1.0);
-        const rcTargets: THREE.Object3D[] = asteroids.map((a) => a.mesh);
-        remotePlayers.forEach((rp) => {
-          if (!rp.group.visible) return;
-          rp.group.updateMatrixWorld(true);
-          if (rp.sentinelHitbox.visible) rcTargets.push(rp.sentinelHitbox);
-          else rcTargets.push(rp.headHitbox, rp.bodyHitbox);
-        });
-        const rc = new THREE.Raycaster(player.pos, fwd, 0.5, 220);
-        const hits = rc.intersectObjects(rcTargets, false);
-        const endPt = hits.length > 0 ? hits[0].point : player.pos.clone().addScaledVector(fwd, 180);
-
-        // Update 5 converging Terraria-style Prism beams + Death Ray core
-        prismGroup.visible = true;
-        const spread = Math.max(0, 1 - beamFocus / 0.85) * 14.0;
-        const upVec = new THREE.Vector3(0, 1, 0);
-        const side1 = new THREE.Vector3().crossVectors(fwd, upVec).normalize();
-        const side2 = new THREE.Vector3().crossVectors(side1, fwd).normalize();
-
-        prismSubLines.forEach((line, idx) => {
-          const ang = elapsed * 4.5 + (idx / prismSubLines.length) * Math.PI * 2;
-          const tip = endPt.clone()
-            .addScaledVector(side1, Math.cos(ang) * spread)
-            .addScaledVector(side2, Math.sin(ang) * spread);
-          const attr = line.geometry.attributes.position as THREE.BufferAttribute;
-          attr.setXYZ(0, rayStart.x, rayStart.y, rayStart.z);
-          attr.setXYZ(1, tip.x, tip.y, tip.z);
-          attr.needsUpdate = true;
-        });
-
-        const focused = beamFocus >= 0.85;
-        prismCoreMesh.visible = focused;
-        prismOuterMesh.visible = focused;
-        if (focused) {
-          const len = rayStart.distanceTo(endPt);
-          prismCoreMesh.position.copy(rayStart);
-          prismCoreMesh.lookAt(endPt);
-          prismCoreMesh.scale.set(0.24 + Math.sin(elapsed * 28) * 0.05, 0.24, len);
-
-          prismOuterMesh.position.copy(rayStart);
-          prismOuterMesh.lookAt(endPt);
-          prismOuterMesh.scale.set(0.62, 0.62, len);
-          prismOuterMat.color.setHSL((elapsed * 0.6) % 1, 0.95, 0.58);
-
-          beamHitTimer -= dt;
-          if (hits.length > 0 && hits[0].object.userData?.isRemotePlayer && beamHitTimer <= 0) {
-            beamHitTimer = 0.14;
-            triggerHitmarker(false);
-            AudioFX.hit(false);
-            room?.send('beam_hit', { targetId: hits[0].object.userData.playerId });
-          }
-
-          beamCarveTimer -= dt;
-          if (hits.length > 0 && hits[0].object.userData?.isAsteroid && beamCarveTimer <= 0) {
-            const astIndex = asteroids.findIndex((a) => a.id === hits[0].object.userData?.asteroidId);
-            if (astIndex >= 1 && !asteroids[astIndex].isCenter) {
-              beamCarveTimer = 0.22;
-              const carvePos = endPt.clone().addScaledVector(fwd, 0.85);
-              applyAsteroidCarve(astIndex, carvePos.x, carvePos.y, carvePos.z, 3.2);
-              room?.send('carve_asteroid', {
-                astIndex,
-                x: +carvePos.x.toFixed(2),
-                y: +carvePos.y.toFixed(2),
-                z: +carvePos.z.toFixed(2),
-                r: 3.2,
-              });
-              spawnImpactParticles(endPt, 0xffab00, 4);
-            }
-          }
-
-          if (Math.random() < 0.45) spawnImpactParticles(endPt, 0x00e5ff, 2);
-        }
-
-        beamSyncTimer -= dt;
-        if (beamSyncTimer <= 0) {
-          beamSyncTimer = 0.05;
-          room?.send('beam_state', {
-            active: true,
-            focus: +beamFocus.toFixed(2),
-            ex: +endPt.x.toFixed(2),
-            ey: +endPt.y.toFixed(2),
-            ez: +endPt.z.toFixed(2),
-          });
-        }
-      } else {
-        prismGroup.visible = false;
       }
 
       const subSteps = 3;
@@ -2634,21 +2853,148 @@ function animate() {
         }
       }
 
+      camera.position.copy(player.pos);
+      camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
+      camera.updateMatrixWorld(true);
+
+      fpSentinelRig.update(true, firingActive, beamFocus, dt, elapsed);
+
+      // Last Prism Death Ray firing, recoil, focus, and hitscan damage (18s savable fuel, infinite range)
+      if (firingActive) {
+        beamFuel = Math.max(0, beamFuel - dt);
+        beamFocus = Math.min(1.0, beamFocus + dt * 0.72);
+        prismSpinAngle += dt * (2.8 + 19.2 * beamFocus * beamFocus);
+
+        const muzzlePos = fpSentinelRig.getMuzzleWorldPos(new THREE.Vector3());
+        const camRightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+        const camUpVec = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+
+        const asteroidMeshes: THREE.Object3D[] = asteroids.map((a) => a.mesh);
+        const rcTargets: THREE.Object3D[] = [...asteroidMeshes];
+        remotePlayers.forEach((rp) => {
+          if (!rp.group.visible) return;
+          rp.group.updateMatrixWorld(true);
+          if (rp.sentinelHitbox.visible) rcTargets.push(rp.sentinelHitbox);
+          else rcTargets.push(rp.headHitbox, rp.bodyHitbox);
+        });
+        const rc = new THREE.Raycaster(player.pos, fwd, 0.5, SENTINEL_BEAM_MAX_RANGE);
+        const hits = rc.intersectObjects(rcTargets, false);
+        const endPt = hits.length > 0 ? hits[0].point : player.pos.clone().addScaledVector(fwd, 2800);
+
+        fpPrismBeam.update({
+          muzzlePos,
+          endPt,
+          dir: fwd,
+          right: camRightVec,
+          up: camUpVec,
+          focus: beamFocus,
+          elapsed,
+          spinAngle: prismSpinAngle,
+          hasHit: hits.length > 0,
+          raycastSubRay: (rayDir, outEnd) => {
+            const subRc = new THREE.Raycaster(player.pos, rayDir, 0.5, SENTINEL_BEAM_MAX_RANGE);
+            const subHits = subRc.intersectObjects(asteroidMeshes, false);
+            if (subHits.length > 0) outEnd.copy(subHits[0].point);
+            else outEnd.copy(muzzlePos).addScaledVector(rayDir, 2800);
+          },
+        });
+
+        const focused = beamFocus >= SENTINEL_BEAM_FOCUS_THRESHOLD;
+        if (focused && !wasBeamFocused) {
+          AudioFX.prismLock();
+          player.recoil = 0.42;
+          spawnImpactParticles(muzzlePos.clone().addScaledVector(fwd, 0.6), 0xffffff, 14);
+        }
+        wasBeamFocused = focused;
+
+        beamHitTimer -= dt;
+        beamCarveTimer -= dt;
+        beamImpactSparkTimer -= dt;
+
+        // Only damage players, drill asteroid tunnels, and emit chunks/sparks once Prism reaches full focus
+        if (focused) {
+          player.recoil = Math.max(player.recoil, 0.16);
+          if (hits.length > 0 && hits[0].object.userData?.isRemotePlayer && beamHitTimer <= 0) {
+            beamHitTimer = 0.14;
+            triggerHitmarker(false);
+            AudioFX.hit(false);
+            room?.send('beam_hit', { targetId: hits[0].object.userData.playerId });
+          } else if (hits.length > 0 && hits[0].object.userData?.isAsteroid && beamCarveTimer <= 0) {
+            const astIndex = asteroids.findIndex((a) => a.id === hits[0].object.userData?.asteroidId);
+            if (astIndex >= 1 && !asteroids[astIndex].isCenter) {
+              beamCarveTimer = 0.22;
+              const carvePos = endPt.clone().addScaledVector(fwd, 0.85);
+              let hitNrm = endPt
+                .clone()
+                .sub(
+                  new THREE.Vector3(
+                    asteroids[astIndex].center.x,
+                    asteroids[astIndex].center.y,
+                    asteroids[astIndex].center.z
+                  )
+                )
+                .normalize();
+              if (hits[0].face) {
+                hitNrm = hits[0].face.normal
+                  .clone()
+                  .transformDirection(hits[0].object.matrixWorld)
+                  .normalize();
+                if (hitNrm.dot(fwd) > 0) hitNrm.negate();
+              }
+              room?.send('carve_asteroid', {
+                astIndex,
+                x: +carvePos.x.toFixed(2),
+                y: +carvePos.y.toFixed(2),
+                z: +carvePos.z.toFixed(2),
+                r: 3.2,
+                nx: +hitNrm.x.toFixed(3),
+                ny: +hitNrm.y.toFixed(3),
+                nz: +hitNrm.z.toFixed(3),
+              });
+            }
+          } else if (hits.length > 0 && beamImpactSparkTimer <= 0) {
+            beamImpactSparkTimer = 0.1;
+            const sparkCol = new THREE.Color().setHSL((elapsed * 1.15) % 1, 0.85, 0.6).getHex();
+            spawnImpactParticles(endPt, sparkCol, 4);
+          }
+        }
+
+        beamSyncTimer -= dt;
+        if (beamSyncTimer <= 0) {
+          beamSyncTimer = 0.05;
+          room?.send('beam_state', {
+            active: true,
+            focus: +beamFocus.toFixed(2),
+            ex: +endPt.x.toFixed(2),
+            ey: +endPt.y.toFixed(2),
+            ez: +endPt.z.toFixed(2),
+          });
+        }
+      } else {
+        beamFocus = Math.max(0, beamFocus - dt * 2.8);
+        wasBeamFocused = false;
+        fpPrismBeam.hide();
+      }
+
       if (beamFuel <= 0) {
         stopSentinelBeam();
         isSpectating = false;
+        fpSentinelRig.update(false, false, 0, dt, elapsed);
         sentinelGraceUntil = Date.now() + 800;
         gunGroup.visible = true;
         room?.send('sentinel_expire', { x: player.pos.x, y: player.pos.y, z: player.pos.z });
         showBanner('SENTINEL FUEL DEPLETED — BACK TO DRIFTER FORM', '#00e5ff', 2.8);
       }
     } else {
-      prismGroup.visible = false;
+      camera.position.copy(player.pos);
+      camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
+      camera.updateMatrixWorld(true);
+      fpSentinelRig.update(true, false, beamFocus, dt, elapsed);
+      fpPrismBeam.hide();
     }
-    camera.position.copy(player.pos);
-    camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
   } else {
-    prismGroup.visible = false;
+    fpSentinelRig.update(false, false, 0, dt, elapsed);
+    fpPrismBeam.hide();
     if (pointerLocked) {
       stepPhysics(dt);
     }
@@ -2774,6 +3120,10 @@ function animate() {
       ap.mesh.rotation.y += ap.rotSpeed.y * dt;
       ap.mesh.rotation.z += ap.rotSpeed.z * dt;
     }
+    if (ap.bobAmp && ap.bobSpeed !== undefined) {
+      const base = ap.baseY ?? 0;
+      ap.mesh.position.y = base + Math.sin(elapsed * ap.bobSpeed + (ap.bobPhase ?? 0)) * ap.bobAmp;
+    }
   }
   tokenVisuals.forEach((tv) => {
     tv.group.rotation.y += dt * 1.6;
@@ -2881,9 +3231,24 @@ function animate() {
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     p.life -= dt;
-    p.vel.y -= 18 * dt;
+    p.vel.y -= (p.gravity ?? 18) * dt;
     p.mesh.position.addScaledVector(p.vel, dt);
-    p.mesh.scale.setScalar(Math.max(0.01, p.life * 2.2));
+    if (p.rotSpeed) {
+      if (p.rotAxis) {
+        p.mesh.rotateOnAxis(p.rotAxis, p.rotSpeed * dt);
+      } else {
+        p.mesh.rotation.y += p.rotSpeed * dt;
+        p.mesh.rotation.x += p.rotSpeed * 0.7 * dt;
+      }
+    }
+    const scale = p.maxLife
+      ? Math.max(0.01, (p.life / p.maxLife) * 1.15)
+      : Math.max(0.01, p.life * 2.2);
+    if (p.scaleVec) {
+      p.mesh.scale.copy(p.scaleVec).multiplyScalar(scale);
+    } else {
+      p.mesh.scale.setScalar(scale);
+    }
     if (p.life <= 0) {
       scene.remove(p.mesh);
       particles.splice(i, 1);
@@ -2912,6 +3277,30 @@ function animate() {
       exp.geometries.forEach((g) => g.dispose());
       exp.materials.forEach((m) => m.dispose());
       depositExplosions.splice(i, 1);
+    }
+  }
+  for (let i = shockwaveRings.length - 1; i >= 0; i--) {
+    const sw = shockwaveRings[i];
+    sw.age += dt;
+    const progress = Math.min(1, sw.age / sw.duration);
+    const easeOut = 1 - Math.pow(1 - progress, 3);
+    sw.ring.scale.setScalar(1 + easeOut * (sw.maxRadius - 1));
+    (sw.ring.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.92 * (1 - progress));
+
+    const flashT = Math.min(1, progress / 0.55);
+    sw.flash.scale.setScalar(0.8 + flashT * (sw.maxRadius * 0.48));
+    (sw.flash.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.85 * (1 - flashT));
+    sw.flash.visible = flashT < 1;
+
+    sw.light.intensity = Math.max(0, sw.baseIntensity * (1 - progress));
+
+    if (sw.age >= sw.duration) {
+      scene.remove(sw.ring, sw.flash, sw.light);
+      sw.ring.geometry.dispose();
+      (sw.ring.material as THREE.Material).dispose();
+      sw.flash.geometry.dispose();
+      (sw.flash.material as THREE.Material).dispose();
+      shockwaveRings.splice(i, 1);
     }
   }
 

@@ -716,6 +716,15 @@ export const PICKUP_WEAPON_IDS: WeaponId[] = [
 
 export const MAX_WEAPON_SLOTS = 3;
 
+export const DEFAULT_PLAYER_MAX_HP = 6;
+export const SENTINEL_MAX_HULL_HP = 42;        // 7 sniper shots (6 dmg each)
+export const SENTINEL_MAX_SHIELD = 18;         // 3 sniper shots (6 dmg each) => 10 sniper shots total
+export const SENTINEL_SHIELD_REGEN_DELAY = 5.0; // seconds out of combat before recharging
+export const SENTINEL_SHIELD_REGEN_RATE = 4.5;  // shield/sec recharge rate
+export const SENTINEL_MAX_FUEL = 18.0;          // 18s savable Last Prism fuel
+export const SENTINEL_BEAM_FOCUS_THRESHOLD = 0.85;
+export const SENTINEL_BEAM_MAX_RANGE = 10000;
+
 export function parseWeaponSlots(raw?: string): Array<WeaponId | ''> {
   const parts = typeof raw === 'string' ? raw.split(',') : [];
   const out: Array<WeaponId | ''> = ['', '', ''];

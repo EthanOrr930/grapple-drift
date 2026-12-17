@@ -31,6 +31,7 @@ export interface AnimatedProp {
   rotSpeed?: Vec3;
   bobAmp?: number;
   bobSpeed?: number;
+  bobPhase?: number;
   baseY?: number;
 }
 
@@ -613,18 +614,91 @@ export function buildEnvironmentalDetails(
       worldGroup.add(cluster);
     }
 
-    // 2. Theme Crown Hologram above each asteroid
-    const crown = new THREE.Mesh(
-      new THREE.TorusGeometry(6.5, 0.14, 8, 36),
-      new THREE.MeshBasicMaterial({ color: ast.color, transparent: true, opacity: 0.55 })
+    // 2. Out-of-phase 3-Ring Theme Crown Hologram above each outer asteroid
+    const crownBaseY = ast.center.y + ast.outerRadius + 9.2;
+    const crownRoot = new THREE.Group();
+    crownRoot.position.set(ast.center.x, crownBaseY, ast.center.z);
+    worldGroup.add(crownRoot);
+
+    const goldenPhase = i * 2.39996323;
+    const dirSign = i % 2 === 0 ? 1 : -1;
+    const baseColor = new THREE.Color(ast.color);
+    const white = new THREE.Color(0xffffff);
+
+    const outerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(6.8, 0.16, 8, 40),
+      new THREE.MeshBasicMaterial({ color: ast.color, transparent: true, opacity: 0.72 })
     );
-    crown.position.set(ast.center.x, ast.center.y + ast.outerRadius + 9, ast.center.z);
-    crown.rotation.x = Math.PI / 2;
-    worldGroup.add(crown);
-    animatedProps.push({ mesh: crown, rotSpeed: { x: 0, y: 0, z: 0.35 } });
+    outerRing.rotation.set(
+      ((18 + ((i * 37) % 45)) * Math.PI) / 180,
+      ((i * 137.5) * Math.PI) / 180,
+      ((((i * 29) % 40) - 20) * Math.PI) / 180
+    );
+    crownRoot.add(outerRing);
+
+    const midRing = new THREE.Mesh(
+      new THREE.TorusGeometry(5.0, 0.13, 8, 36),
+      new THREE.MeshBasicMaterial({
+        color: baseColor.clone().lerp(white, 0.28),
+        transparent: true,
+        opacity: 0.65,
+      })
+    );
+    midRing.rotation.set(
+      ((-32 - ((i * 23) % 35)) * Math.PI) / 180,
+      ((i * -83.2) * Math.PI) / 180,
+      ((((i * 47) % 50) - 25) * Math.PI) / 180
+    );
+    crownRoot.add(midRing);
+
+    const innerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(3.4, 0.10, 8, 32),
+      new THREE.MeshBasicMaterial({
+        color: baseColor.clone().lerp(white, 0.55),
+        transparent: true,
+        opacity: 0.62,
+      })
+    );
+    innerRing.rotation.set(
+      ((46 - ((i * 41) % 30)) * Math.PI) / 180,
+      ((i * 61.8) * Math.PI) / 180,
+      ((((i * 53) % 60) - 30) * Math.PI) / 180
+    );
+    crownRoot.add(innerRing);
+
+    const bobSpeed = 0.85 + ((i * 37) % 11) * 0.09;
+    const bobAmp = 0.45 + ((i * 19) % 7) * 0.07;
+    animatedProps.push({
+      mesh: crownRoot,
+      bobAmp,
+      bobSpeed,
+      bobPhase: goldenPhase,
+      baseY: crownBaseY,
+      rotSpeed: { x: 0.04 * dirSign, y: (0.14 + (i % 5) * 0.04) * dirSign, z: 0.06 * -dirSign },
+    });
+    animatedProps.push({
+      mesh: outerRing,
+      rotSpeed: { x: 0.08 * dirSign, y: (0.31 + (i % 5) * 0.08) * dirSign, z: 0.13 * -dirSign },
+    });
+    animatedProps.push({
+      mesh: midRing,
+      bobAmp: bobAmp * 0.45,
+      bobSpeed: bobSpeed * 1.13,
+      bobPhase: goldenPhase + 2.09,
+      baseY: 0,
+      rotSpeed: { x: -0.16 * dirSign, y: (0.51 + (i % 7) * 0.07) * -dirSign, z: 0.20 * dirSign },
+    });
+    animatedProps.push({
+      mesh: innerRing,
+      bobAmp: bobAmp * 0.65,
+      bobSpeed: bobSpeed * 1.29,
+      bobPhase: goldenPhase + 4.18,
+      baseY: 0,
+      rotSpeed: { x: 0.25 * dirSign, y: (0.72 + (i % 3) * 0.11) * dirSign, z: -0.29 * dirSign },
+    });
 
     const banner = makeLabelSprite(ast.name, ast.hex, 40, 0.78, 8.5, 2.0);
-    banner.position.set(ast.center.x, ast.center.y + ast.outerRadius + 14.5, ast.center.z);
+    banner.position.set(ast.center.x, ast.center.y + ast.outerRadius + 15.0, ast.center.z);
     worldGroup.add(banner);
   }
 
@@ -773,7 +847,7 @@ export function createPickupVisual(
   } else if (subType === 'sentinel') {
     colorNum = 0xffab00;
     hexStr = '#ffab00';
-    labelText = 'SENTINEL CORE // 10s PRISM';
+    labelText = 'SENTINEL TITAN // 18s LAST PRISM';
     modelKey = 'overdrive';
   } else if (subType === 'overdrive') {
     colorNum = 0xff2a85;
@@ -788,7 +862,7 @@ export function createPickupVisual(
   }
 
   const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(subType === 'sentinel' ? 1.8 : 1.25, subType === 'sentinel' ? 0.12 : 0.08, 8, 28),
+    new THREE.TorusGeometry(subType === 'sentinel' ? 1.85 : 1.25, subType === 'sentinel' ? 0.12 : 0.08, 8, 28),
     new THREE.MeshBasicMaterial({ color: colorNum, transparent: true, opacity: 0.78 })
   );
   ring.rotation.x = Math.PI / 2;
@@ -798,20 +872,27 @@ export function createPickupVisual(
   if (subType === 'sentinel') {
     const sentGroup = new THREE.Group();
     const shell = new THREE.Mesh(
-      new THREE.OctahedronGeometry(1.1, 0),
+      new THREE.OctahedronGeometry(0.95, 0),
       new THREE.MeshStandardMaterial({
-        color: 0x1e293b,
-        emissive: 0xffab00,
-        emissiveIntensity: 1.35,
-        metalness: 0.75,
-        roughness: 0.2,
+        color: 0x3ee8ff,
+        emissive: 0x00e5ff,
+        emissiveIntensity: 1.9,
+        metalness: 0.8,
+        roughness: 0.15,
       })
     );
-    const eye = new THREE.Mesh(
-      new THREE.SphereGeometry(0.45, 12, 12),
-      new THREE.MeshBasicMaterial({ color: 0xff2a85 })
+    shell.scale.set(0.9, 1.32, 0.9);
+    const gyro1 = new THREE.Mesh(
+      new THREE.TorusGeometry(1.38, 0.08, 8, 28),
+      new THREE.MeshBasicMaterial({ color: 0xffab00 })
     );
-    sentGroup.add(shell, eye);
+    gyro1.rotation.set(0.52, 0.3, 0.25);
+    const gyro2 = new THREE.Mesh(
+      new THREE.TorusGeometry(1.12, 0.065, 8, 24),
+      new THREE.MeshBasicMaterial({ color: 0x00e5ff })
+    );
+    gyro2.rotation.set(-0.72, 1.1, -0.4);
+    sentGroup.add(shell, gyro1, gyro2);
     core = sentGroup;
   } else {
     core =

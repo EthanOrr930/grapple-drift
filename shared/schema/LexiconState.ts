@@ -48,6 +48,10 @@ export class PlayerState extends Schema {
   @type('number') beamEx: number = 0;
   @type('number') beamEy: number = 0;
   @type('number') beamEz: number = 0;
+
+  @type('number') sentinelShield: number = 0;
+  @type('number') sentinelMaxShield: number = 0;
+  @type('number') sentinelRegenWait: number = 0;
 }
 
 export class TokenState extends Schema {

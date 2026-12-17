@@ -143,6 +143,25 @@ class SoundEngine {
     this.playTone(170, 55, 0.24, 'sawtooth', 0.45);
     this.playNoise(0.18, 600, 0.32);
   }
+
+  prismLock() {
+    this.init();
+    this.playTone(330, 880, 0.22, 'sawtooth', 0.28);
+    this.playTone(660, 1320, 0.26, 'triangle', 0.24, 0.04);
+  }
+
+  shieldBreak() {
+    this.init();
+    this.playTone(1450, 190, 0.32, 'sawtooth', 0.42);
+    this.playNoise(0.24, 1800, 0.35);
+  }
+
+  sentinelExplode() {
+    this.init();
+    this.playTone(140, 32, 0.55, 'sawtooth', 0.55);
+    this.playTone(420, 65, 0.42, 'triangle', 0.4, 0.03);
+    this.playNoise(0.45, 480, 0.45);
+  }
 }
 
 export const AudioFX = new SoundEngine();
