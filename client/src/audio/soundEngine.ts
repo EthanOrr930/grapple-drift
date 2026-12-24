@@ -15,6 +15,9 @@ const SFX_KEYS = [
   'crystal_break',
   'crystal_hit',
   'land',
+  'hit',
+  'death',
+  'jump',
 ] as const;
 
 type SfxKey = (typeof SFX_KEYS)[number];
@@ -31,6 +34,9 @@ const CLIP_GAIN: Record<SfxKey, number> = {
   warp_launch: 1.05,
   capture: 1.05,
   land: 0.56,
+  hit: 0.86,
+  death: 1.0,
+  jump: 0.78,
   crystal_break: 0.96,
   crystal_hit: 0.84,
 };
@@ -369,6 +375,17 @@ class SoundEngine {
 
   hit(headshot = false) {
     this.init();
+    const played = this.playBuffer('hit', {
+      pitchScale: headshot ? 1.22 : 1.0,
+      pitchMin: 0.97,
+      pitchMax: 1.04,
+    });
+    if (played) {
+      if (headshot) {
+        this.playTone(1550, 2200, 0.09, 'sine', 0.3);
+      }
+      return;
+    }
     if (headshot) {
       this.playTone(1350, 1950, 0.09, 'sine', 0.42);
       this.playTone(1800, 2400, 0.11, 'triangle', 0.32, 0.03);
@@ -468,8 +485,23 @@ class SoundEngine {
   doubleJumpAt(pos: THREE.Vector3, isLocal: boolean) {
     this.init();
     const opts: PlayOpts = isLocal
-      ? { volumeScale: 0.95 }
-      : { pos, maxDistance: 60, spatialBlend: 0.85 };
+      ? {
+          spatialBlend: 0,
+          volumeScale: 1.04,
+          pitchScale: 1.26,
+          pitchMin: 0.97,
+          pitchMax: 1.03,
+        }
+      : {
+          pos,
+          maxDistance: 60,
+          spatialBlend: 0.85,
+          volumeScale: 1.04,
+          pitchScale: 1.26,
+          pitchMin: 0.97,
+          pitchMax: 1.03,
+        };
+    if (this.playBuffer('jump', opts)) return;
     this.playTone(340, 760, 0.14, 'sine', 0.26, 0, opts);
     this.playNoise(0.09, 1400, 0.12, opts);
   }
@@ -503,13 +535,45 @@ class SoundEngine {
 
   jump() {
     this.init();
+    if (this.playBuffer('jump', { pitchMin: 0.96, pitchMax: 1.04 })) return;
     this.playTone(190, 380, 0.1, 'sine', 0.2);
   }
 
   damage() {
     this.init();
+    if (
+      this.playBuffer('hit', {
+        pitchScale: 0.9,
+        volumeScale: 1.08,
+        pitchMin: 0.96,
+        pitchMax: 1.03,
+      })
+    ) {
+      return;
+    }
     this.playTone(170, 55, 0.24, 'sawtooth', 0.45);
     this.playNoise(0.18, 600, 0.32);
+  }
+
+  death() {
+    this.init();
+    if (this.playBuffer('death', { pitchMin: 0.97, pitchMax: 1.03 })) return;
+    this.playTone(260, 45, 0.65, 'sawtooth', 0.48);
+    this.playNoise(0.45, 520, 0.34);
+  }
+
+  deathAt(pos: THREE.Vector3) {
+    this.init();
+    const opts: PlayOpts = {
+      pos,
+      maxDistance: 140,
+      spatialBlend: 0.95,
+      pitchMin: 0.97,
+      pitchMax: 1.03,
+    };
+    if (this.playBuffer('death', opts)) return;
+    this.playTone(260, 45, 0.65, 'sawtooth', 0.44, 0, opts);
+    this.playNoise(0.45, 520, 0.3, opts);
   }
 
   quizStart() {

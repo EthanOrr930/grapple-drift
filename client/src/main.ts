@@ -1577,7 +1577,7 @@ function stepPhysics(dt: number) {
       stopGrapple();
       resetLandingTracking();
       player.damagePulse = 1.0;
-      AudioFX.damage();
+      AudioFX.death();
       player.carriedWord = '';
       player.carriedTheme = '';
       player.carriedFit = 0;
@@ -1923,6 +1923,7 @@ async function connectLAN() {
     (d: {
       attackerName: string;
       targetName: string;
+      targetId?: string;
       headshot: boolean;
       distance: number;
       x?: number;
@@ -1931,7 +1932,11 @@ async function connectLAN() {
       colorHex?: string;
     }) => {
       if (typeof d.x === 'number' && typeof d.y === 'number' && typeof d.z === 'number') {
-        spawnPlayerKillShatter(new THREE.Vector3(d.x, d.y, d.z), d.colorHex || '#00e5ff');
+        const deathPos = new THREE.Vector3(d.x, d.y, d.z);
+        spawnPlayerKillShatter(deathPos, d.colorHex || '#00e5ff');
+        if (d.targetId !== room?.sessionId) {
+          AudioFX.deathAt(deathPos);
+        }
       }
       const feed = document.getElementById('tag-feed');
       if (!feed) return;
@@ -1956,6 +1961,9 @@ async function connectLAN() {
   room.onMessage(
     'player_respawn',
     (d: { reason: string; respawnSeconds?: number; spawnTarget?: string; isRoundEnd?: boolean }) => {
+      if (!d.isRoundEnd && !isLocalRespawning()) {
+        AudioFX.death();
+      }
       localRespawnUntil = Date.now() + (d.respawnSeconds || 5) * 1000;
       localRespawnReason = d.reason || 'ELIMINATED';
       localRespawnTarget = d.spawnTarget || 'MAIN ASTEROID (ATRIUM)';
