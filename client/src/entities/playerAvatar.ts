@@ -77,7 +77,8 @@ export function createRemotePlayerAvatar(
   name: string,
   avatarIndex: number,
   colorHex: string,
-  scene: THREE.Scene
+  scene: THREE.Scene,
+  onBeamFocusExplode?: (pos: THREE.Vector3, dir: THREE.Vector3) => void
 ): RemotePlayerAvatar {
   const group = new THREE.Group();
   const accentNum = parseInt(colorHex.replace('#', ''), 16) || 0x00e5ff;
@@ -247,6 +248,7 @@ export function createRemotePlayerAvatar(
   const fallbackCamPos = new THREE.Vector3();
   let currentBeamActive = false;
   let currentBeamFocus = 0;
+  let wasRemoteBeamFocused = false;
   const currentBeamEnd = new THREE.Vector3();
   let currentShield = 0;
   let currentMaxShield = 0;
@@ -303,6 +305,15 @@ export function createRemotePlayerAvatar(
         beamUpTmp.crossVectors(beamDirTmp, beamRightTmp).normalize();
         const spinAng = titanElapsed * (3.2 + 16.8 * currentBeamFocus * currentBeamFocus);
 
+        const fullFocus = currentBeamFocus >= 0.85;
+        if (fullFocus && !wasRemoteBeamFocused) {
+          wasRemoteBeamFocused = true;
+          AudioFX.sentinelFocusExplosionAt(startPt);
+          onBeamFocusExplode?.(startPt.clone().addScaledVector(beamDirTmp, 0.85), beamDirTmp.clone());
+        } else if (!fullFocus && currentBeamFocus < 0.72) {
+          wasRemoteBeamFocused = false;
+        }
+
         remoteBeam.update({
           muzzlePos: startPt,
           endPt,
@@ -315,10 +326,12 @@ export function createRemotePlayerAvatar(
           hasHit: len > 0.25,
         });
       } else {
+        wasRemoteBeamFocused = false;
         AudioFX.updateSentinelBeam(id, { active: false, focus: currentBeamFocus, pos: group.position, isLocal: false, dt });
         remoteBeam.hide();
       }
     } else {
+      wasRemoteBeamFocused = false;
       AudioFX.updateSentinelBeam(id, { active: false, focus: 0, pos: group.position, isLocal: false, dt });
       remoteBeam.hide();
     }
@@ -392,6 +405,7 @@ export function createRemotePlayerAvatar(
       nameSprite.position.y = isSentinel ? 4.8 : 1.05;
 
       if (!currentBeamActive) {
+        wasRemoteBeamFocused = false;
         remoteBeam.hide();
       }
       if (!group.visible || !currentGrappleActive || currentSpectating) {

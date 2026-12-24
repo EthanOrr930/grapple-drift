@@ -676,6 +676,36 @@ class SoundEngine {
     this.playNoise(0.45, 480, 0.4, opts);
   }
 
+  sentinelFocusExplosion() {
+    this.init();
+    const opts: PlayOpts = {
+      pitchScale: 0.9,
+      volumeScale: 0.92,
+      spatialBlend: 0,
+      pitchMin: 0.98,
+      pitchMax: 1.02,
+    };
+    if (this.playBuffer('capture', opts)) return;
+    this.playTone(130, 32, 0.5, 'sawtooth', 0.52, 0, opts);
+    this.playNoise(0.4, 420, 0.42, opts);
+  }
+
+  sentinelFocusExplosionAt(pos: THREE.Vector3) {
+    this.init();
+    const opts: PlayOpts = {
+      pos,
+      maxDistance: 360,
+      spatialBlend: 0.9,
+      pitchScale: 0.9,
+      volumeScale: 0.88,
+      pitchMin: 0.98,
+      pitchMax: 1.02,
+    };
+    if (this.playBuffer('capture', opts)) return;
+    this.playTone(130, 32, 0.5, 'sawtooth', 0.48, 0, opts);
+    this.playNoise(0.4, 420, 0.38, opts);
+  }
+
   private getOrCreateSentinelHandle(id: string, isLocal: boolean): SentinelBeamHandle | null {
     if (!this.ctx || !this.masterGain) return null;
     const existing = this.sentinelBeams.get(id);
