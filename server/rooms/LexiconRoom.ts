@@ -52,6 +52,7 @@ export class LexiconRoom extends Room {
   private allLockedTriggered = false;
   private asteroidCarves: Array<{ astIndex: number; x: number; y: number; z: number; r: number }> = [];
   private lastCarveAt = new Map<string, number>();
+  private lastLandingAt = new Map<string, number>();
 
   private isHost(client: Client): boolean {
     return (
@@ -173,6 +174,10 @@ export class LexiconRoom extends Room {
         targetName: target.name,
         headshot: Boolean(opts.headshot),
         distance,
+        x: target.x,
+        y: target.y - 0.6,
+        z: target.z,
+        colorHex: target.colorHex,
       });
 
       if (wasSentinel) {
@@ -313,9 +318,101 @@ export class LexiconRoom extends Room {
           ey: data.ey,
           ez: data.ez,
           color: data.color,
+          weaponId: typeof data.weaponId === 'string' ? data.weaponId : 'pulse',
+          heavyTrail: Boolean(data.heavyTrail),
         },
         { except: client }
       );
+    });
+
+    this.onMessage('double_jump_fx', (client, data) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p || p.spectating || this.isDead(p)) return;
+      const x = Number.isFinite(Number(data?.x)) ? Number(data.x) : p.x;
+      const y = Number.isFinite(Number(data?.y)) ? Number(data.y) : p.y - 1.45;
+      const z = Number.isFinite(Number(data?.z)) ? Number(data.z) : p.z;
+      this.broadcast(
+        'double_jump_fx',
+        { x, y, z, colorHex: p.colorHex },
+        { except: client }
+      );
+    });
+
+    this.onMessage('landing_impact', (client, data) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p || p.spectating || this.isDead(p)) return;
+
+      const impactSpeed = Math.max(0, Math.min(65, Number(data?.speed) || 0));
+      if (impactSpeed < 15.5) return;
+
+      const now = Date.now();
+      const prevAt = this.lastLandingAt.get(client.sessionId) ?? 0;
+      if (now - prevAt < 250) return;
+      this.lastLandingAt.set(client.sessionId, now);
+
+      let x = Number(data?.x);
+      let y = Number(data?.y);
+      let z = Number(data?.z);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || Math.hypot(x - p.x, y - p.y, z - p.z) > 6) {
+        x = p.x;
+        y = p.y - 1.45;
+        z = p.z;
+      }
+
+      let nx = Number.isFinite(Number(data?.nx)) ? Number(data.nx) : 0;
+      let ny = Number.isFinite(Number(data?.ny)) ? Number(data.ny) : 1;
+      let nz = Number.isFinite(Number(data?.nz)) ? Number(data.nz) : 0;
+      const nLen = Math.hypot(nx, ny, nz);
+      if (nLen > 0.001) {
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
+      } else {
+        nx = 0;
+        ny = 1;
+        nz = 0;
+      }
+
+      const intensity = Math.max(0, Math.min(1, (impactSpeed - 15.5) / (38 - 15.5)));
+      const speed01 = Math.max(0, Math.min(1, (impactSpeed - 15.5) / (52 - 15.5)));
+      const radius = 7.5 + (18.0 - 7.5) * speed01;
+      const color = Number.isFinite(Number(data?.color)) ? Number(data.color) : 0x9be7ff;
+
+      this.broadcast(
+        'landing_impact',
+        { x, y, z, nx, ny, nz, intensity, speed01, color },
+        { except: client }
+      );
+
+      this.state.players.forEach((other: PlayerState, otherId: string) => {
+        if (otherId === p.id || this.isDead(other)) return;
+        const dist = Math.hypot(other.x - x, (other.y - 0.6) - y, other.z - z);
+        if (dist > radius) return;
+
+        const distFalloff = Math.pow(1 - Math.min(1, dist / radius), 0.85);
+        let hx = other.x - x;
+        let hz = other.z - z;
+        let hLen = Math.hypot(hx, hz);
+        if (hLen < 0.02) {
+          hx = -Math.sin(other.yaw || 0);
+          hz = -Math.cos(other.yaw || 0);
+          hLen = Math.hypot(hx, hz) || 1;
+        }
+        hx /= hLen;
+        hz /= hLen;
+
+        const maxHoriz = Math.max(8, Math.min(36, impactSpeed * 0.62));
+        const maxUp = Math.max(3.2, Math.min(15, impactSpeed * 0.26));
+        const sentinelScale = other.spectating ? 0.3 : 1.0;
+
+        const ix = hx * maxHoriz * distFalloff * sentinelScale;
+        const iy = maxUp * (0.35 + 0.65 * distFalloff) * sentinelScale;
+        const iz = hz * maxHoriz * distFalloff * sentinelScale;
+        const shake = (0.12 + 0.43 * intensity) * distFalloff;
+
+        const targetClient = this.clients.find((c) => c.sessionId === otherId);
+        targetClient?.send('landing_knockback', { ix, iy, iz, shake });
+      });
     });
 
     this.onMessage('damage_token', (client, data: { tokenId: string; dmg?: number }) => {
@@ -798,6 +895,7 @@ export class LexiconRoom extends Room {
       return;
     }
 
+    this.lastLandingAt.delete(client.sessionId);
     const p = this.state.players.get(client.sessionId);
     if (p && p.carriedWord) {
       this.spawnDroppedToken(p.carriedWord, p.carriedTheme, p.carriedFit, p.carriedColor, p.x, p.y, p.z);

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Assets } from '../assets/assetLoader';
 import { WEAPONS, WeaponId } from '../../../shared/lexiconData';
 import { createLastPrismBeamRig, createSentinelTitanModel } from './sentinelVisuals';
+import { createWhipRopeRig } from '../vfx/grappleRope';
 
 export interface RemotePlayerAvatar {
   id: string;
@@ -10,7 +11,7 @@ export interface RemotePlayerAvatar {
   headHitbox: THREE.Mesh;
   sentinelHitbox: THREE.Mesh;
   grappleLine: THREE.Line;
-  tick: (dt: number) => void;
+  tick: (dt: number, cameraPos?: THREE.Vector3) => void;
   updateFromState: (
     dt: number,
     opts: {
@@ -86,7 +87,20 @@ export function createRemotePlayerAvatar(
   let idleAction: THREE.AnimationAction | null = null;
   let runAction: THREE.AnimationAction | null = null;
   let activeAction: THREE.AnimationAction | null = null;
-  let gunAnchor: THREE.Object3D = new THREE.Group();
+  const gunAnchor: THREE.Object3D = new THREE.Group();
+  const leftHandAnchor = new THREE.Group();
+  leftHandAnchor.position.set(-0.44, -0.58, -0.45);
+  const wristGeo = new THREE.BoxGeometry(0.11, 0.1, 0.28);
+  const wristMat = new THREE.MeshStandardMaterial({ color: 0x1b2333, roughness: 0.42, metalness: 0.65 });
+  const wristEmitter = new THREE.Mesh(wristGeo, wristMat);
+  wristEmitter.position.set(0, 0, -0.08);
+  leftHandAnchor.add(wristEmitter);
+  const wristAccentGeo = new THREE.BoxGeometry(0.13, 0.03, 0.18);
+  const wristAccentMat = new THREE.MeshBasicMaterial({ color: accentNum });
+  const wristAccent = new THREE.Mesh(wristAccentGeo, wristAccentMat);
+  wristAccent.position.set(0, 0.015, -0.1);
+  leftHandAnchor.add(wristAccent);
+  group.add(leftHandAnchor);
 
   if (charData) {
     const model = charData.root;
@@ -205,22 +219,13 @@ export function createRemotePlayerAvatar(
   sentinelHitbox.visible = false;
   group.add(sentinelHitbox);
 
-  // Grapple laser tether
-  const grappleGeo = new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(),
-    new THREE.Vector3(),
-  ]);
-  const grappleMat = new THREE.LineBasicMaterial({
-    color: accentNum,
-    transparent: true,
-    opacity: 0.9,
-  });
-  const grappleLine = new THREE.Line(grappleGeo, grappleMat);
-  grappleLine.visible = false;
-  grappleLine.frustumCulled = false;
+  // Volumetric whipping grapple rope emerging from the left hand launcher
+  const whipRope = createWhipRopeRig(accentNum, 0.048);
+  const grappleLine = whipRope.line;
 
   scene.add(group);
-  scene.add(grappleLine);
+  scene.add(whipRope.mesh);
+  scene.add(whipRope.line);
 
   // 3rd-person Terraria Last Prism multi-ray beam rig
   const remoteBeam = createLastPrismBeamRig(scene, false);
@@ -230,9 +235,15 @@ export function createRemotePlayerAvatar(
   let currentSpectating = false;
   let currentCarriedWord = '';
   let currentGrappleActive = false;
+  let wasGrappleActive = false;
+  let grappleElapsed = 0;
+  let grappleSeed = Math.random() * 100;
   let currentGx = 0;
   let currentGy = 0;
   let currentGz = 0;
+  const leftHandWorldPos = new THREE.Vector3();
+  const grappleTargetTmp = new THREE.Vector3();
+  const fallbackCamPos = new THREE.Vector3();
   let currentBeamActive = false;
   let currentBeamFocus = 0;
   const currentBeamEnd = new THREE.Vector3();
@@ -248,7 +259,7 @@ export function createRemotePlayerAvatar(
   const worldUpY = new THREE.Vector3(0, 1, 0);
   const worldFwdZ = new THREE.Vector3(0, 0, 1);
 
-  const advanceVisuals = (dt: number) => {
+  const advanceVisuals = (dt: number, cameraPos?: THREE.Vector3) => {
     titanElapsed += dt;
     if (group.position.lengthSq() < 0.0001 && targetPos.lengthSq() > 0.0001) {
       group.position.copy(targetPos);
@@ -309,15 +320,22 @@ export function createRemotePlayerAvatar(
       carriedCrystal.visible = false;
     }
 
-    if (currentGrappleActive) {
-      grappleLine.visible = true;
-      const posAttr = grappleLine.geometry.attributes.position as THREE.BufferAttribute;
-      posAttr.setXYZ(0, group.position.x, group.position.y + 0.1, group.position.z);
-      posAttr.setXYZ(1, currentGx, currentGy, currentGz);
-      posAttr.needsUpdate = true;
+    if (currentGrappleActive && !currentSpectating) {
+      if (!wasGrappleActive) {
+        grappleElapsed = 0;
+        grappleSeed = Math.random() * 100;
+      } else {
+        grappleElapsed += dt;
+      }
+      group.updateMatrixWorld(true);
+      leftHandAnchor.getWorldPosition(leftHandWorldPos);
+      grappleTargetTmp.set(currentGx, currentGy, currentGz);
+      const camPos = cameraPos ?? fallbackCamPos.set(group.position.x, group.position.y + 2, group.position.z + 5);
+      whipRope.update(leftHandWorldPos, grappleTargetTmp, camPos, grappleElapsed, grappleSeed);
     } else {
-      grappleLine.visible = false;
+      whipRope.setVisible(false);
     }
+    wasGrappleActive = currentGrappleActive && !currentSpectating;
 
     if (mixer) {
       mixer.update(dt);
@@ -331,8 +349,8 @@ export function createRemotePlayerAvatar(
     headHitbox,
     sentinelHitbox,
     grappleLine,
-    tick(dt) {
-      advanceVisuals(dt);
+    tick(dt, cameraPos) {
+      advanceVisuals(dt, cameraPos);
       lastTickMs = performance.now();
     },
     updateFromState(dt, opts) {
@@ -359,11 +377,15 @@ export function createRemotePlayerAvatar(
       headHitbox.visible = !isSentinel;
       auraRing.visible = !isSentinel;
       gunAnchor.visible = !isSentinel;
+      leftHandAnchor.visible = !isSentinel;
       if (charData) charData.root.visible = !isSentinel;
       nameSprite.position.y = isSentinel ? 4.8 : 1.05;
 
       if (!currentBeamActive) {
         remoteBeam.hide();
+      }
+      if (!group.visible || !currentGrappleActive || currentSpectating) {
+        whipRope.setVisible(false);
       }
 
       setWeapon(opts.weaponId);
@@ -389,11 +411,15 @@ export function createRemotePlayerAvatar(
     },
     dispose() {
       scene.remove(group);
-      scene.remove(grappleLine);
+      scene.remove(whipRope.mesh);
+      scene.remove(whipRope.line);
+      whipRope.dispose();
       remoteBeam.dispose();
       titanModel.dispose();
-      grappleGeo.dispose();
-      grappleMat.dispose();
+      wristGeo.dispose();
+      wristMat.dispose();
+      wristAccentGeo.dispose();
+      wristAccentMat.dispose();
     },
   };
 }
