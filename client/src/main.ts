@@ -422,6 +422,8 @@ let aftershockTrauma = 0;
 const shakeSeed = Math.random() * 100;
 let recoilPitchOffset = 0;
 let recoilYawKick = 0;
+let vmRecoilZ = 0;
+let vmRecoilPitch = 0;
 let landingPitchDip = 0;
 let swingRoll = 0;
 let fovPunchOffset = 0;
@@ -436,13 +438,13 @@ let lastLandingColor = 0x9be7ff;
 let hasLandingHit = false;
 
 const WEAPON_FEEL: Record<WeaponId, { pitchKickDeg: number; shake: number; physicalImpulse: number }> = {
-  sniper:  { pitchKickDeg: 4.8,  shake: 0.56,  physicalImpulse: 8.5 },
-  rail:    { pitchKickDeg: 3.6,  shake: 0.44,  physicalImpulse: 6.2 },
-  scatter: { pitchKickDeg: 3.8,  shake: 0.42,  physicalImpulse: 7.4 },
-  carbine: { pitchKickDeg: 1.35, shake: 0.16,  physicalImpulse: 1.8 },
-  twin:    { pitchKickDeg: 1.25, shake: 0.15,  physicalImpulse: 1.6 },
-  pulse:   { pitchKickDeg: 1.15, shake: 0.12,  physicalImpulse: 1.1 },
-  burst:   { pitchKickDeg: 0.72, shake: 0.085, physicalImpulse: 0.65 },
+  sniper:  { pitchKickDeg: 5.6, shake: 1.00, physicalImpulse: 9.8 },
+  rail:    { pitchKickDeg: 5.0, shake: 0.95, physicalImpulse: 8.5 },
+  scatter: { pitchKickDeg: 3.8, shake: 0.72, physicalImpulse: 6.2 },
+  twin:    { pitchKickDeg: 2.2, shake: 0.42, physicalImpulse: 2.6 },
+  carbine: { pitchKickDeg: 1.8, shake: 0.34, physicalImpulse: 2.0 },
+  pulse:   { pitchKickDeg: 1.4, shake: 0.26, physicalImpulse: 1.4 },
+  burst:   { pitchKickDeg: 1.2, shake: 0.24, physicalImpulse: 1.2 },
 };
 
 function resetLandingTracking() {
@@ -1025,6 +1027,17 @@ function spawnShockwaveRing(
   });
 }
 
+function spawnSentinelFocusExplosion(pos: THREE.Vector3, dir: THREE.Vector3) {
+  const axisDir = dir.lengthSq() > 0.001 ? dir.clone().normalize() : new THREE.Vector3(0, 0, -1);
+  const rainbowHex = new THREE.Color().setHSL((performance.now() * 0.001 * 1.15) % 1, 0.85, 0.6).getHex();
+  spawnShockwaveRing(pos, axisDir, 0xffffff, 11.5, 0.42);
+  spawnShockwaveRing(pos, axisDir, rainbowHex, 16.5, 0.56);
+  spawnShockwaveRing(pos, new THREE.Vector3(0, 1, 0), 0xffdc70, 13.0, 0.48);
+  spawnImpactParticles(pos, 0xffffff, 22);
+  spawnImpactParticles(pos, rainbowHex, 28);
+  spawnImpactParticles(pos, 0xffab00, 14);
+}
+
 function spawnAsteroidCarveChunks(
   pos: THREE.Vector3,
   normal: THREE.Vector3,
@@ -1282,7 +1295,7 @@ function tryStartGrapple() {
     player.grapple.restLen = Math.max(3.5, player.pos.distanceTo(hits[0].point) * 0.78);
     player.grapple.elapsed = 0;
     player.grapple.seed = Math.random() * 100;
-    addCameraShake(0.24);
+    addCameraShake(0.26);
     AudioFX.grappleAt(hits[0].point);
     const hitNrm = hits[0].face
       ? hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld).normalize()
@@ -1323,7 +1336,7 @@ function tryStartGrapple() {
       player.grapple.restLen = Math.max(3.5, player.pos.distanceTo(bestCube.position) * 0.78);
       player.grapple.elapsed = 0;
       player.grapple.seed = Math.random() * 100;
-      addCameraShake(0.24);
+      addCameraShake(0.26);
       AudioFX.grappleAt(bestCube.position);
       const snapNrm = player.pos.clone().sub(bestCube.position).normalize();
       spawnVoxelBurst(bestCube.position, snapNrm, 0xffab00, {
@@ -1372,9 +1385,11 @@ function fireWeapon() {
   const baseDir = getForwardVector();
   const muzzlePos = new THREE.Vector3(0.3, -0.22, -0.8).applyMatrix4(camera.matrixWorld);
   const feel = WEAPON_FEEL[w.id];
-  recoilPitchOffset = Math.min(0.24, recoilPitchOffset + THREE.MathUtils.degToRad(feel.pitchKickDeg));
+  recoilPitchOffset = Math.min(THREE.MathUtils.degToRad(14), recoilPitchOffset + THREE.MathUtils.degToRad(feel.pitchKickDeg));
   recoilYawKick += (Math.random() * 0.7 - 0.35) * THREE.MathUtils.degToRad(feel.pitchKickDeg);
   addCameraShake(feel.shake);
+  vmRecoilZ = Math.min(0.19, Math.max(0.035, 0.035 + feel.shake * 0.14));
+  vmRecoilPitch = THREE.MathUtils.degToRad(Math.min(24, Math.max(3.5, 3.5 + feel.pitchKickDeg * 3.2)));
   if (feel.physicalImpulse > 0) {
     const groundScale = player.grounded ? 0.38 : 1.0;
     player.vel.addScaledVector(baseDir, -feel.physicalImpulse * groundScale);
@@ -2639,7 +2654,13 @@ async function connectLAN() {
       activeIds.add(id);
       let av = remotePlayers.get(id);
       if (!av) {
-        av = createRemotePlayerAvatar(id, p.name, p.avatarIndex, p.colorHex, scene);
+        av = createRemotePlayerAvatar(id, p.name, p.avatarIndex, p.colorHex, scene, (pos, dir) => {
+          spawnSentinelFocusExplosion(pos, dir);
+          const distFalloff = Math.max(0, 1 - player.pos.distanceTo(pos) / 240);
+          if (distFalloff > 0.05) {
+            triggerExplosionShake(0.55 * distFalloff, 0.18, 0.25 * distFalloff);
+          }
+        });
         remotePlayers.set(id, av);
       }
       av.group.visible = alive;
@@ -3815,8 +3836,11 @@ function animate() {
 
         const focused = beamFocus >= SENTINEL_BEAM_FOCUS_THRESHOLD;
         if (focused && !wasBeamFocused) {
-          player.recoil = 0.42;
-          spawnImpactParticles(muzzlePos.clone().addScaledVector(fwd, 0.6), 0xffffff, 14);
+          player.recoil = 0.85;
+          triggerExplosionShake(0.75, 0.18, 0.35);
+          triggerFovPunch(7.5, 0.28);
+          AudioFX.sentinelFocusExplosion();
+          spawnSentinelFocusExplosion(muzzlePos.clone().addScaledVector(fwd, 0.7), fwd);
         }
         wasBeamFocused = focused;
 
@@ -3827,6 +3851,7 @@ function animate() {
         // Only damage players, drill asteroid tunnels, and emit chunks/sparks once Prism reaches full focus
         if (focused) {
           player.recoil = Math.max(player.recoil, 0.16);
+          addCameraShake(dt * 0.42);
           if (hits.length > 0 && hits[0].object.userData?.isRemotePlayer && beamHitTimer <= 0) {
             beamHitTimer = 0.14;
             triggerHitmarker(false);
@@ -3930,6 +3955,8 @@ function animate() {
   }
   recoilPitchOffset += (0 - recoilPitchOffset) * Math.min(1, dt * 11);
   recoilYawKick += (0 - recoilYawKick) * Math.min(1, dt * 13);
+  vmRecoilZ += (0 - vmRecoilZ) * Math.min(1, dt * 13);
+  vmRecoilPitch += (0 - vmRecoilPitch) * Math.min(1, dt * 13);
   landingPitchDip += (0 - landingPitchDip) * Math.min(1, dt * 11);
   cameraShakeTrauma = Math.max(0, cameraShakeTrauma - dt * 2.05);
   fovPunchOffset = Math.abs(fovPunchOffset) <= fovPunchDecay * dt
@@ -3942,7 +3969,7 @@ function animate() {
     const speed = player.vel.length();
     const dist = player.pos.distanceTo(player.grapple.point);
     const stretch = Math.max(0, dist - player.grapple.restLen);
-    swingRumble = Math.min(0.24, Math.max(0, (speed - 16) / 40) * 0.16 + Math.min(0.08, stretch * 0.004));
+    swingRumble = Math.min(0.36, Math.max(0, (speed - 14) / 36) * 0.24 + Math.min(0.12, stretch * 0.006));
     const camRightLatX = Math.cos(player.yaw);
     const camRightLatZ = -Math.sin(player.yaw);
     const lateralSpeed = player.vel.x * camRightLatX + player.vel.z * camRightLatZ;
@@ -3951,13 +3978,12 @@ function animate() {
   swingRoll += (targetSwingRoll - swingRoll) * Math.min(1, dt * 8.5);
 
   if (!respawning) {
-    const zoomDamp = 1 - zoomAmount * 0.72;
     const totalTrauma = Math.min(1, Math.hypot(cameraShakeTrauma, swingRumble));
-    const shakePow = totalTrauma * totalTrauma * zoomDamp;
-    const st = elapsed * 28 + shakeSeed;
-    const sPitch = (Math.sin(st * 1.13) * 0.6 + Math.sin(st * 2.71 + 1.4) * 0.4) * THREE.MathUtils.degToRad(4.0) * shakePow;
-    const sYaw = (Math.sin(st * 1.37 + 2.1) * 0.6 + Math.cos(st * 2.33 + 0.7) * 0.4) * THREE.MathUtils.degToRad(2.5) * shakePow;
-    const sRoll = (Math.sin(st * 1.61 + 0.9) * 0.6 + Math.sin(st * 3.07 + 2.8) * 0.4) * THREE.MathUtils.degToRad(3.8) * shakePow;
+    const shakePow = totalTrauma * totalTrauma;
+    const st = elapsed * 58 + shakeSeed;
+    const sPitch = (Math.sin(st * 1.13) * 0.6 + Math.sin(st * 2.71 + 1.4) * 0.4) * THREE.MathUtils.degToRad(4.2) * shakePow;
+    const sYaw = (Math.sin(st * 1.37 + 2.1) * 0.6 + Math.cos(st * 2.33 + 0.7) * 0.4) * THREE.MathUtils.degToRad(2.6) * shakePow;
+    const sRoll = (Math.sin(st * 1.61 + 0.9) * 0.6 + Math.sin(st * 3.07 + 2.8) * 0.4) * THREE.MathUtils.degToRad(4.2) * shakePow;
 
     const viewPitch = Math.max(-Math.PI * 0.49, Math.min(Math.PI * 0.49, player.pitch + recoilPitchOffset - landingPitchDip + sPitch));
     const viewYaw = player.yaw + recoilYawKick + sYaw;
@@ -4129,9 +4155,9 @@ function animate() {
 
   if (viewmodelMesh) {
     const sway = Math.sin(elapsed * 8) * Math.min(1, player.vel.length() / 20) * 0.015;
-    gunGroup.position.set(0.34 + sway, -0.27 - player.recoil * 0.04, -0.56 + player.recoil * 0.08);
+    gunGroup.position.set(0.34 + sway, -0.27 - vmRecoilZ * 0.35, -0.56 + vmRecoilZ);
     const targetQuat = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(player.recoil * 0.25 - (player.reloading ? 0.65 : 0), 0, 0, 'YXZ')
+      new THREE.Euler(vmRecoilPitch - (player.reloading ? 0.65 : 0), 0, 0, 'YXZ')
     );
     gunGroup.quaternion.slerp(targetQuat, Math.min(1, dt * 16));
     gunGroup.updateMatrixWorld(true);
