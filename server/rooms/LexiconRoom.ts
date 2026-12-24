@@ -136,7 +136,7 @@ export class LexiconRoom extends Room {
     }
 
     const targetClient = this.clients.find((c) => c.sessionId === target.id);
-    if (targetClient) {
+    if (targetClient && target.hp > 0) {
       targetClient.send('player_hit', {
         attackerId: attacker.id,
         attackerName: attacker.name,
@@ -173,6 +173,7 @@ export class LexiconRoom extends Room {
       this.broadcast('tag_feed', {
         attackerName: opts.isPrism ? `${attacker.name} [PRISM]` : attacker.name,
         targetName: target.name,
+        targetId: target.id,
         headshot: Boolean(opts.headshot),
         distance,
         x: target.x,
