@@ -18,6 +18,9 @@ const SFX_KEYS = [
   'hit',
   'death',
   'jump',
+  'reload',
+  'sentinel_laser',
+  'sentinel_focus',
 ] as const;
 
 type SfxKey = (typeof SFX_KEYS)[number];
@@ -37,6 +40,9 @@ const CLIP_GAIN: Record<SfxKey, number> = {
   hit: 0.86,
   death: 1.0,
   jump: 0.78,
+  reload: 0.84,
+  sentinel_laser: 0.84,
+  sentinel_focus: 0.92,
   crystal_break: 0.96,
   crystal_hit: 0.84,
 };
@@ -51,6 +57,19 @@ interface PlayOpts {
   pitchMax?: number;
 }
 
+interface SentinelBeamHandle {
+  isLocal: boolean;
+  bus: GainNode;
+  wetGain: GainNode | null;
+  dryGain: GainNode | null;
+  panner: PannerNode | null;
+  focusSrc: AudioBufferSourceNode | null;
+  focusGain: GainNode | null;
+  laserSrc: AudioBufferSourceNode | null;
+  laserGain: GainNode | null;
+  wasActive: boolean;
+}
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -58,6 +77,7 @@ class SoundEngine {
   private rawBuffers = new Map<string, ArrayBuffer>();
   private buffers = new Map<string, AudioBuffer>();
   private decodingKeys = new Set<string>();
+  private sentinelBeams = new Map<string, SentinelBeamHandle>();
   private preloadPromise: Promise<void> | null = null;
   private listenerPos = { x: 0, y: 0, z: 0 };
   public muted = false;
@@ -529,6 +549,7 @@ class SoundEngine {
 
   reload() {
     this.init();
+    if (this.playBuffer('reload', { pitchMin: 0.97, pitchMax: 1.03 })) return;
     this.playTone(300, 420, 0.08, 'square', 0.16);
     this.playTone(420, 620, 0.09, 'square', 0.18, 0.12);
   }
@@ -653,6 +674,235 @@ class SoundEngine {
     this.playTone(140, 32, 0.55, 'sawtooth', 0.5, 0, opts);
     this.playTone(420, 65, 0.42, 'triangle', 0.35, 0.03, opts);
     this.playNoise(0.45, 480, 0.4, opts);
+  }
+
+  private getOrCreateSentinelHandle(id: string, isLocal: boolean): SentinelBeamHandle | null {
+    if (!this.ctx || !this.masterGain) return null;
+    const existing = this.sentinelBeams.get(id);
+    if (existing) return existing;
+
+    const bus = this.ctx.createGain();
+    bus.gain.value = 1.0;
+
+    let wetGain: GainNode | null = null;
+    let dryGain: GainNode | null = null;
+    let panner: PannerNode | null = null;
+
+    if (isLocal) {
+      bus.connect(this.masterGain);
+    } else {
+      panner = this.ctx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'linear';
+      panner.refDistance = 2;
+      panner.maxDistance = 260;
+      panner.rolloffFactor = 0;
+
+      wetGain = this.ctx.createGain();
+      wetGain.gain.value = 0;
+      dryGain = this.ctx.createGain();
+      dryGain.gain.value = 0;
+
+      bus.connect(wetGain);
+      wetGain.connect(panner);
+      panner.connect(this.masterGain);
+      bus.connect(dryGain);
+      dryGain.connect(this.masterGain);
+    }
+
+    const handle: SentinelBeamHandle = {
+      isLocal,
+      bus,
+      wetGain,
+      dryGain,
+      panner,
+      focusSrc: null,
+      focusGain: null,
+      laserSrc: null,
+      laserGain: null,
+      wasActive: false,
+    };
+    this.sentinelBeams.set(id, handle);
+    return handle;
+  }
+
+  private fadeOutAndStopChannel(
+    src: AudioBufferSourceNode | null,
+    gain: GainNode | null,
+    fadeSec: number
+  ) {
+    if (!src || !gain || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    try {
+      gain.gain.cancelScheduledValues(t);
+      gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
+      gain.gain.linearRampToValueAtTime(0.0001, t + fadeSec);
+      src.stop(t + fadeSec + 0.02);
+    } catch {
+      // Source may already be stopped
+    }
+    src.onended = () => {
+      try {
+        src.disconnect();
+        gain.disconnect();
+      } catch {
+        // Ignore already disconnected nodes
+      }
+    };
+  }
+
+  updateSentinelBeam(
+    id: string,
+    opts: { active: boolean; focus: number; pos?: THREE.Vector3; isLocal: boolean; dt: number }
+  ) {
+    if (this.muted || !this.ctx || !this.masterGain) {
+      this.stopSentinelBeam(id);
+      return;
+    }
+
+    const existing = this.sentinelBeams.get(id);
+    if (!opts.active && !existing) return;
+
+    const h = existing ?? this.getOrCreateSentinelHandle(id, opts.isLocal);
+    if (!h) return;
+
+    const t = this.ctx.currentTime;
+    if (!h.isLocal && opts.pos && h.panner && h.wetGain && h.dryGain) {
+      const pExt = h.panner as PannerNode & {
+        setPosition?: (x: number, y: number, z: number) => void;
+      };
+      if (h.panner.positionX && h.panner.positionY && h.panner.positionZ) {
+        h.panner.positionX.setValueAtTime(opts.pos.x, t);
+        h.panner.positionY.setValueAtTime(opts.pos.y, t);
+        h.panner.positionZ.setValueAtTime(opts.pos.z, t);
+      } else if (pExt.setPosition) {
+        pExt.setPosition(opts.pos.x, opts.pos.y, opts.pos.z);
+      }
+
+      const maxDist = 260;
+      const dist = Math.hypot(
+        opts.pos.x - this.listenerPos.x,
+        opts.pos.y - this.listenerPos.y,
+        opts.pos.z - this.listenerPos.z
+      );
+      const atten = dist >= maxDist ? 0 : Math.pow(1 - Math.max(0, dist / maxDist), 1.85);
+      h.wetGain.gain.setValueAtTime(atten * 0.92, t);
+      h.dryGain.gain.setValueAtTime(atten * 0.08, t);
+    }
+
+    const focusThreshold = 0.85;
+    const focusDurSec = focusThreshold / 0.72;
+    const laserThreshold = 0.82;
+
+    if (opts.active && !h.wasActive) {
+      if (opts.focus < focusThreshold) {
+        const focusBuf = this.buffers.get('sentinel_focus');
+        if (focusBuf) {
+          this.fadeOutAndStopChannel(h.focusSrc, h.focusGain, 0.04);
+          const fSrc = this.ctx.createBufferSource();
+          fSrc.buffer = focusBuf;
+          fSrc.loop = false;
+          const fGain = this.ctx.createGain();
+          fGain.gain.setValueAtTime(0.0001, t);
+          fGain.gain.linearRampToValueAtTime(CLIP_GAIN.sentinel_focus, t + 0.025);
+          fSrc.connect(fGain);
+          fGain.connect(h.bus);
+          const offset = Math.min(
+            Math.max(0, focusBuf.duration - 0.05),
+            Math.max(0, (opts.focus / focusThreshold) * focusDurSec)
+          );
+          h.focusSrc = fSrc;
+          h.focusGain = fGain;
+          fSrc.onended = () => {
+            if (h.focusSrc === fSrc) {
+              h.focusSrc = null;
+              h.focusGain = null;
+            }
+            try {
+              fSrc.disconnect();
+              fGain.disconnect();
+            } catch {
+              // Ignore
+            }
+          };
+          fSrc.start(t, offset);
+        } else {
+          this.decodePendingBuffers();
+        }
+      }
+    }
+
+    if (opts.active) {
+      // Keep focusSrc playing cleanly through its peak AND fade-out tail (overlaps looping laser!)
+      const wantLaser = opts.focus >= laserThreshold;
+      if (wantLaser && !h.laserSrc) {
+        const laserBuf = this.buffers.get('sentinel_laser');
+        if (laserBuf) {
+          const lSrc = this.ctx.createBufferSource();
+          lSrc.buffer = laserBuf;
+          lSrc.loop = true;
+          const lGain = this.ctx.createGain();
+          lGain.gain.setValueAtTime(0.0001, t);
+          lGain.gain.linearRampToValueAtTime(CLIP_GAIN.sentinel_laser, t + 0.1);
+          lSrc.connect(lGain);
+          lGain.connect(h.bus);
+          h.laserSrc = lSrc;
+          h.laserGain = lGain;
+          lSrc.start(t);
+        } else {
+          this.decodePendingBuffers();
+        }
+      } else if (!wantLaser && h.laserSrc) {
+        this.fadeOutAndStopChannel(h.laserSrc, h.laserGain, 0.1);
+        h.laserSrc = null;
+        h.laserGain = null;
+      }
+    } else {
+      if (h.focusSrc) {
+        this.fadeOutAndStopChannel(h.focusSrc, h.focusGain, 0.11);
+        h.focusSrc = null;
+        h.focusGain = null;
+      }
+      if (h.laserSrc) {
+        this.fadeOutAndStopChannel(h.laserSrc, h.laserGain, 0.125);
+        h.laserSrc = null;
+        h.laserGain = null;
+      }
+    }
+
+    h.wasActive = opts.active;
+  }
+
+  stopSentinelBeam(id: string) {
+    const h = this.sentinelBeams.get(id);
+    if (!h) return;
+    this.sentinelBeams.delete(id);
+    try {
+      h.focusSrc?.stop();
+    } catch {
+      // Ignore
+    }
+    try {
+      h.laserSrc?.stop();
+    } catch {
+      // Ignore
+    }
+    try {
+      h.focusSrc?.disconnect();
+      h.focusGain?.disconnect();
+      h.laserSrc?.disconnect();
+      h.laserGain?.disconnect();
+      h.wetGain?.disconnect();
+      h.dryGain?.disconnect();
+      h.panner?.disconnect();
+      h.bus.disconnect();
+    } catch {
+      // Ignore
+    }
+  }
+
+  stopAllSentinelBeams() {
+    Array.from(this.sentinelBeams.keys()).forEach((id) => this.stopSentinelBeam(id));
   }
 }
 

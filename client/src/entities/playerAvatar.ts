@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Assets } from '../assets/assetLoader';
+import { AudioFX } from '../audio/soundEngine';
 import { WEAPONS, WeaponId } from '../../../shared/lexiconData';
 import { createLastPrismBeamRig, createSentinelTitanModel } from './sentinelVisuals';
 import { createWhipRopeRig } from '../vfx/grappleRope';
@@ -335,6 +336,13 @@ export function createRemotePlayerAvatar(
       });
 
       if (group.visible && currentBeamActive) {
+        AudioFX.updateSentinelBeam(id, {
+          active: true,
+          focus: currentBeamFocus,
+          pos: group.position,
+          isLocal: false,
+          dt,
+        });
         const startPt = group.position;
         beamDirTmp.subVectors(currentBeamEnd, startPt);
         const len = beamDirTmp.length();
@@ -361,9 +369,11 @@ export function createRemotePlayerAvatar(
           hasHit: len > 0.25,
         });
       } else {
+        AudioFX.updateSentinelBeam(id, { active: false, focus: currentBeamFocus, pos: group.position, isLocal: false, dt });
         remoteBeam.hide();
       }
     } else {
+      AudioFX.updateSentinelBeam(id, { active: false, focus: 0, pos: group.position, isLocal: false, dt });
       remoteBeam.hide();
     }
 
@@ -488,6 +498,7 @@ export function createRemotePlayerAvatar(
       }
     },
     dispose() {
+      AudioFX.stopSentinelBeam(id);
       scene.remove(group);
       scene.remove(whipRope.mesh);
       scene.remove(whipRope.line);

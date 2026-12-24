@@ -312,6 +312,7 @@ function stopSentinelBeam() {
   beamFocus = 0;
   wasBeamFocused = false;
   fpPrismBeam.hide();
+  AudioFX.updateSentinelBeam('local', { active: false, focus: 0, isLocal: true, dt: 0.016 });
   if (wasFiring) {
     room?.send('beam_state', { active: false, focus: 0, ex: 0, ey: 0, ez: 0 });
   }
@@ -3386,6 +3387,7 @@ function initUI() {
   const muteBtn = document.getElementById('btn-mute')!;
   muteBtn.onclick = () => {
     AudioFX.muted = !AudioFX.muted;
+    if (AudioFX.muted) AudioFX.stopAllSentinelBeams();
     muteBtn.textContent = `AUDIO: ${AudioFX.muted ? 'OFF' : 'ON'}`;
   };
 
@@ -3710,6 +3712,7 @@ function animate() {
   if (respawning) {
     fpSentinelRig.update(false, false, 0, dt, elapsed);
     fpPrismBeam.hide();
+    AudioFX.updateSentinelBeam('local', { active: false, focus: beamFocus, isLocal: true, dt });
     gunGroup.visible = false;
     localWhipRope.setVisible(false);
     leftGrappleArm.pivot.visible = false;
@@ -3768,6 +3771,7 @@ function animate() {
       camera.updateMatrixWorld(true);
 
       fpSentinelRig.update(true, firingActive, beamFocus, dt, elapsed);
+      AudioFX.updateSentinelBeam('local', { active: firingActive, focus: beamFocus, isLocal: true, dt });
 
       // Last Prism Death Ray firing, recoil, focus, and hitscan damage (18s savable fuel, infinite range)
       if (firingActive) {
@@ -3811,7 +3815,6 @@ function animate() {
 
         const focused = beamFocus >= SENTINEL_BEAM_FOCUS_THRESHOLD;
         if (focused && !wasBeamFocused) {
-          AudioFX.prismLock();
           player.recoil = 0.42;
           spawnImpactParticles(muzzlePos.clone().addScaledVector(fwd, 0.6), 0xffffff, 14);
         }
@@ -3901,10 +3904,12 @@ function animate() {
       camera.updateMatrixWorld(true);
       fpSentinelRig.update(true, false, beamFocus, dt, elapsed);
       fpPrismBeam.hide();
+      AudioFX.updateSentinelBeam('local', { active: false, focus: beamFocus, isLocal: true, dt });
     }
   } else {
     fpSentinelRig.update(false, false, 0, dt, elapsed);
     fpPrismBeam.hide();
+    AudioFX.updateSentinelBeam('local', { active: false, focus: beamFocus, isLocal: true, dt });
     if (pointerLocked && !activeQuiz) {
       stepPhysics(dt);
     } else if (activeQuiz) {
