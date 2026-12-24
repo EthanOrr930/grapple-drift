@@ -43,6 +43,7 @@ import {
 } from './world/asteroidWorld';
 import { createRemotePlayerAvatar, RemotePlayerAvatar } from './entities/playerAvatar';
 import { createFirstPersonSentinelRig, createLastPrismBeamRig } from './entities/sentinelVisuals';
+import { createFirstPersonGrappleArm, createWhipRopeRig } from './vfx/grappleRope';
 import {
   KeybindAction,
   KEYBIND_GROUPS,
@@ -108,20 +109,13 @@ function spawnDamagePopup(pos: THREE.Vector3, text: string, colorHex: string) {
   damagePopups.push({ sprite: spr, velY: 2.2, life: 0.7, maxLife: 0.7 });
 }
 
-// Grapple rope
-const grappleLineGeo = new THREE.BufferGeometry().setFromPoints([
-  new THREE.Vector3(),
-  new THREE.Vector3(),
-]);
-const grappleLineMat = new THREE.LineBasicMaterial({
-  color: 0x00e5ff,
-  transparent: true,
-  opacity: 0.95,
-});
-const grappleLine = new THREE.Line(grappleLineGeo, grappleLineMat);
-grappleLine.visible = false;
-grappleLine.frustumCulled = false;
-scene.add(grappleLine);
+// Volumetric whipping grapple rope + left-hand grapple launcher arm
+const localWhipRope = createWhipRopeRig(0x00e5ff, 0.042);
+scene.add(localWhipRope.mesh);
+scene.add(localWhipRope.line);
+
+const leftGrappleArm = createFirstPersonGrappleArm();
+camera.add(leftGrappleArm.pivot);
 
 // ---------------------------------------------------------------------------
 // World & Multiplayer State
@@ -160,9 +154,13 @@ const particles: Array<{
   life: number;
   maxLife?: number;
   gravity?: number;
+  drag?: number;
+  bounce?: boolean;
   rotSpeed?: number;
+  rotAccel?: number;
   rotAxis?: THREE.Vector3;
   scaleVec?: THREE.Vector3;
+  baseScale?: number;
 }> = [];
 const depositExplosions: Array<{
   ring: THREE.Mesh;
@@ -410,8 +408,74 @@ const player = {
     active: false,
     point: new THREE.Vector3(),
     restLen: 10,
+    elapsed: 0,
+    seed: 0,
+    armRaise: 0,
   },
 };
+
+// Camera feel, swing shake, recoil, landing dip & FOV punch
+let cameraShakeTrauma = 0;
+let aftershockTimer = 0;
+let aftershockTrauma = 0;
+const shakeSeed = Math.random() * 100;
+let recoilPitchOffset = 0;
+let recoilYawKick = 0;
+let landingPitchDip = 0;
+let swingRoll = 0;
+let fovPunchOffset = 0;
+let fovPunchDecay = 20;
+
+let wasGrounded = false;
+let peakFallSpeed = 0;
+let lastGroundImpactSpeed = 0;
+const lastLandingPoint = new THREE.Vector3();
+const lastLandingNormal = new THREE.Vector3(0, 1, 0);
+let lastLandingColor = 0x9be7ff;
+let hasLandingHit = false;
+
+const WEAPON_FEEL: Record<WeaponId, { pitchKickDeg: number; shake: number; physicalImpulse: number }> = {
+  sniper:  { pitchKickDeg: 4.8,  shake: 0.56,  physicalImpulse: 8.5 },
+  rail:    { pitchKickDeg: 3.6,  shake: 0.44,  physicalImpulse: 6.2 },
+  scatter: { pitchKickDeg: 3.8,  shake: 0.42,  physicalImpulse: 7.4 },
+  carbine: { pitchKickDeg: 1.35, shake: 0.16,  physicalImpulse: 1.8 },
+  twin:    { pitchKickDeg: 1.25, shake: 0.15,  physicalImpulse: 1.6 },
+  pulse:   { pitchKickDeg: 1.15, shake: 0.12,  physicalImpulse: 1.1 },
+  burst:   { pitchKickDeg: 0.72, shake: 0.085, physicalImpulse: 0.65 },
+};
+
+function resetLandingTracking() {
+  wasGrounded = false;
+  peakFallSpeed = 0;
+  lastGroundImpactSpeed = 0;
+  hasLandingHit = false;
+  landingPitchDip = 0;
+}
+
+function addCameraShake(amount: number) {
+  cameraShakeTrauma = Math.min(1, cameraShakeTrauma + Math.max(0, amount));
+}
+
+function triggerExplosionShake(primaryTrauma: number, delaySec: number, secondaryTrauma: number) {
+  addCameraShake(primaryTrauma);
+  aftershockTimer = Math.max(0.05, delaySec);
+  aftershockTrauma = Math.min(1, Math.max(0, secondaryTrauma));
+}
+
+function triggerFovPunch(deltaFov: number, durationSec = 0.25) {
+  fovPunchOffset = deltaFov;
+  fovPunchDecay = Math.abs(deltaFov) / Math.max(0.08, durationSec);
+}
+
+const camFwdScratch = new THREE.Vector3();
+const camUpScratch = new THREE.Vector3();
+const camRightScratch = new THREE.Vector3();
+const grappleNozzleScratch = new THREE.Vector3();
+const grappleToHookScratch = new THREE.Vector3();
+const grappleTargetQuatScratch = new THREE.Quaternion();
+const grappleStowedPos = new THREE.Vector3(-0.42, -0.52, -0.14);
+const grappleRaisedPos = new THREE.Vector3(-0.32, -0.22, -0.42);
+const grappleLookMatScratch = new THREE.Matrix4();
 
 const keys = new Set<string>();
 let keybindSettings = loadKeybindSettings();
@@ -649,23 +713,237 @@ function spawnTracer(start: THREE.Vector3, end: THREE.Vector3, colorHex: number)
   tracers.push({ line, life: 0.14 });
 }
 
-function spawnImpactParticles(pos: THREE.Vector3, colorHex: number, count = 8) {
-  const geo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
-  const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+const voxelCubeGeo = new THREE.BoxGeometry(1, 1, 1);
+const voxelMatCache = new Map<number, THREE.MeshBasicMaterial>();
+function getVoxelMat(colorHex: number): THREE.MeshBasicMaterial {
+  let m = voxelMatCache.get(colorHex);
+  if (!m) {
+    m = new THREE.MeshBasicMaterial({ color: colorHex });
+    voxelMatCache.set(colorHex, m);
+  }
+  return m;
+}
+
+const voxelSmokeMatCache = new Map<number, THREE.MeshBasicMaterial>();
+function getVoxelSmokeMat(colorHex: number): THREE.MeshBasicMaterial {
+  let m = voxelSmokeMatCache.get(colorHex);
+  if (!m) {
+    m = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+    });
+    voxelSmokeMatCache.set(colorHex, m);
+  }
+  return m;
+}
+
+function buildConeDir(normal: THREE.Vector3, coneAngleRad: number): THREE.Vector3 {
+  const n = normal.lengthSq() > 0.0001 ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+  const upRef = Math.abs(n.y) > 0.92 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const u = new THREE.Vector3().crossVectors(n, upRef).normalize();
+  const v = new THREE.Vector3().crossVectors(n, u).normalize();
+  const phi = Math.random() * Math.PI * 2;
+  const theta = Math.random() * coneAngleRad;
+  const sinT = Math.sin(theta);
+  return n
+    .multiplyScalar(Math.cos(theta))
+    .addScaledVector(u, Math.cos(phi) * sinT)
+    .addScaledVector(v, Math.sin(phi) * sinT)
+    .normalize();
+}
+
+function spawnVoxelBurst(
+  pos: THREE.Vector3,
+  normal: THREE.Vector3,
+  colorHex: number,
+  opts: {
+    count?: number;
+    speedMin?: number;
+    speedMax?: number;
+    sizeMin?: number;
+    sizeMax?: number;
+    lifeMin?: number;
+    lifeMax?: number;
+    gravity?: number;
+    coneAngle?: number;
+    rotAccel?: number;
+    drag?: number;
+    bounce?: boolean;
+    spreadRadius?: number;
+  } = {}
+) {
+  const count = opts.count ?? 10;
+  const speedMin = opts.speedMin ?? 4;
+  const speedMax = opts.speedMax ?? 13;
+  const sizeMin = opts.sizeMin ?? 0.08;
+  const sizeMax = opts.sizeMax ?? 0.18;
+  const lifeMin = opts.lifeMin ?? 0.34;
+  const lifeMax = opts.lifeMax ?? 0.65;
+  const gravity = opts.gravity ?? 12;
+  const cone = opts.coneAngle ?? Math.PI;
+  const mat = getVoxelMat(colorHex);
+  const spreadR = opts.spreadRadius ?? 0.08;
+
   for (let i = 0; i < count; i++) {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.copy(pos);
+    const m = new THREE.Mesh(voxelCubeGeo, mat);
+    const sz = sizeMin + Math.random() * (sizeMax - sizeMin);
+    m.position.set(
+      pos.x + (Math.random() - 0.5) * spreadR * 2,
+      pos.y + (Math.random() - 0.5) * spreadR * 2,
+      pos.z + (Math.random() - 0.5) * spreadR * 2
+    );
+    m.rotation.set(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
+    m.scale.setScalar(sz);
     scene.add(m);
+
+    const dir = cone >= Math.PI * 0.99
+      ? new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize()
+      : buildConeDir(normal, cone);
+    const speed = speedMin + Math.random() * (speedMax - speedMin);
+    const life = lifeMin + Math.random() * (lifeMax - lifeMin);
+
+    particles.push({
+      mesh: m,
+      vel: dir.multiplyScalar(speed),
+      life,
+      maxLife: life,
+      gravity,
+      drag: opts.drag ?? 0,
+      bounce: opts.bounce ?? false,
+      rotSpeed: 3 + Math.random() * 6,
+      rotAccel: opts.rotAccel ?? (4 + Math.random() * 8),
+      rotAxis: new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize(),
+      baseScale: sz,
+    });
+  }
+}
+
+function spawnImpactParticles(pos: THREE.Vector3, colorHex: number, count = 8) {
+  spawnVoxelBurst(pos, new THREE.Vector3(0, 1, 0), colorHex, {
+    count,
+    speedMin: 4.5,
+    speedMax: 13.5,
+    sizeMin: 0.08,
+    sizeMax: 0.17,
+    lifeMin: 0.32,
+    lifeMax: 0.62,
+    gravity: 13,
+    rotAccel: 8,
+  });
+}
+
+function spawnSniperSmokeTrail(start: THREE.Vector3, end: THREE.Vector3, colorHex: number) {
+  const delta = new THREE.Vector3().subVectors(end, start);
+  const dist = delta.length();
+  if (dist < 1.5) return;
+  const dir = delta.divideScalar(dist);
+  const count = Math.max(10, Math.min(42, Math.round(dist / 2.6)));
+  const smokeTint = new THREE.Color(0xffffff).lerp(new THREE.Color(colorHex), 0.28).getHex();
+  const mat = getVoxelSmokeMat(smokeTint);
+
+  for (let i = 0; i < count; i++) {
+    const frac = (i + 0.5) / count;
+    const m = new THREE.Mesh(voxelCubeGeo, mat);
+    const sz = 0.09 + Math.random() * 0.09;
+    m.position.set(
+      start.x + dir.x * dist * frac + (Math.random() - 0.5) * 0.16,
+      start.y + dir.y * dist * frac + (Math.random() - 0.5) * 0.16,
+      start.z + dir.z * dist * frac + (Math.random() - 0.5) * 0.16
+    );
+    m.rotation.set(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
+    m.scale.setScalar(sz);
+    scene.add(m);
+
+    const life = 1.25 + Math.random() * 0.5;
     particles.push({
       mesh: m,
       vel: new THREE.Vector3(
-        (Math.random() - 0.5) * 14,
-        (Math.random() - 0.5) * 14 + 3,
-        (Math.random() - 0.5) * 14
+        (Math.random() - 0.5) * 0.32,
+        0.3 + Math.random() * 0.45,
+        (Math.random() - 0.5) * 0.32
       ),
-      life: 0.35 + Math.random() * 0.25,
+      life,
+      maxLife: life,
+      gravity: -0.1,
+      drag: 1.5,
+      rotSpeed: 0.8 + Math.random() * 1.4,
+      rotAccel: 1.8,
+      rotAxis: new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize(),
+      baseScale: sz,
     });
   }
+}
+
+function spawnLandingImpactFx(pos: THREE.Vector3, normal: THREE.Vector3, intensity01: number, colorHex: number) {
+  const nrm = normal.lengthSq() > 0.001 ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+  const groundPos = pos.clone().addScaledVector(nrm, 0.08);
+  const count = Math.round(12 + 20 * intensity01);
+  spawnVoxelBurst(groundPos, nrm, colorHex, {
+    count,
+    speedMin: 4.2 + 4.3 * intensity01,
+    speedMax: 7.8 + 7.7 * intensity01,
+    sizeMin: 0.08,
+    sizeMax: 0.18 + 0.1 * intensity01,
+    lifeMin: 0.48,
+    lifeMax: 0.92,
+    gravity: 11,
+    coneAngle: 1.25,
+    rotAccel: 10,
+    spreadRadius: 0.42,
+  });
+  spawnShockwaveRing(groundPos, nrm, colorHex, 3.2 + 8.3 * intensity01, 0.28 + 0.18 * intensity01);
+}
+
+function spawnDoubleJumpFx(pos: THREE.Vector3, colorHex: number) {
+  spawnVoxelBurst(pos, new THREE.Vector3(0, -1, 0), colorHex, {
+    count: 16,
+    speedMin: 4.0,
+    speedMax: 10.5,
+    sizeMin: 0.08,
+    sizeMax: 0.17,
+    lifeMin: 0.34,
+    lifeMax: 0.56,
+    gravity: 3.5,
+    coneAngle: 0.78,
+    rotAccel: 9,
+    spreadRadius: 0.25,
+  });
+  spawnShockwaveRing(pos, new THREE.Vector3(0, 1, 0), colorHex, 2.6, 0.28);
+}
+
+function spawnHeadshotStarburst(pos: THREE.Vector3) {
+  spawnVoxelBurst(pos, new THREE.Vector3(0, 1, 0), 0xffdc34, {
+    count: 16,
+    speedMin: 6.5,
+    speedMax: 16.0,
+    sizeMin: 0.11,
+    sizeMax: 0.21,
+    lifeMin: 0.22,
+    lifeMax: 0.44,
+    gravity: 4.5,
+    rotAccel: 14,
+  });
+  spawnShockwaveRing(pos, new THREE.Vector3(0, 1, 0), 0xffdc34, 2.2, 0.22);
+}
+
+function spawnPlayerKillShatter(pos: THREE.Vector3, colorHexStr: string) {
+  const col = parseInt(colorHexStr.replace('#', ''), 16) || 0x00e5ff;
+  spawnVoxelBurst(pos, new THREE.Vector3(0, 1, 0), col, {
+    count: 26,
+    speedMin: 5.5,
+    speedMax: 14.5,
+    sizeMin: 0.16,
+    sizeMax: 0.32,
+    lifeMin: 1.0,
+    lifeMax: 1.85,
+    gravity: 16,
+    rotAccel: 12,
+    bounce: true,
+    spreadRadius: 0.42,
+  });
+  spawnShockwaveRing(pos, new THREE.Vector3(0, 1, 0), col, 4.4, 0.38);
 }
 
 const carveChunkGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -970,7 +1248,8 @@ function startGauntletMode() {
   player.vel.set(0, 0, 0);
   player.yaw = 0;
   player.pitch = 0;
-  player.grapple.active = false;
+  stopGrapple();
+  resetLandingTracking();
   document.getElementById('gauntlet-hud')!.classList.add('show');
   showBanner('GAUNTLET // CLEAR 3 ASTEROIDS + 5 TARGETS!', '#ffab00', 4.0);
 }
@@ -1000,8 +1279,26 @@ function tryStartGrapple() {
     player.grapple.active = true;
     player.grapple.point.copy(hits[0].point);
     player.grapple.restLen = Math.max(3.5, player.pos.distanceTo(hits[0].point) * 0.78);
-    AudioFX.grapple();
-    spawnImpactParticles(hits[0].point, 0x00e5ff, 6);
+    player.grapple.elapsed = 0;
+    player.grapple.seed = Math.random() * 100;
+    addCameraShake(0.24);
+    AudioFX.grappleAt(hits[0].point);
+    const hitNrm = hits[0].face
+      ? hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld).normalize()
+      : fwd.clone().negate();
+    if (hitNrm.dot(fwd) > 0) hitNrm.negate();
+    spawnVoxelBurst(hits[0].point, hitNrm, 0x00e5ff, {
+      count: 14,
+      speedMin: 4,
+      speedMax: 12,
+      sizeMin: 0.06,
+      sizeMax: 0.14,
+      lifeMin: 0.28,
+      lifeMax: 0.5,
+      gravity: 7,
+      coneAngle: 1.05,
+      rotAccel: 10,
+    });
     return;
   }
 
@@ -1023,15 +1320,30 @@ function tryStartGrapple() {
       player.grapple.active = true;
       player.grapple.point.copy(bestCube.position);
       player.grapple.restLen = Math.max(3.5, player.pos.distanceTo(bestCube.position) * 0.78);
-      AudioFX.grapple();
-      spawnImpactParticles(bestCube.position, 0xffab00, 8);
+      player.grapple.elapsed = 0;
+      player.grapple.seed = Math.random() * 100;
+      addCameraShake(0.24);
+      AudioFX.grappleAt(bestCube.position);
+      const snapNrm = player.pos.clone().sub(bestCube.position).normalize();
+      spawnVoxelBurst(bestCube.position, snapNrm, 0xffab00, {
+        count: 14,
+        speedMin: 4,
+        speedMax: 12,
+        sizeMin: 0.06,
+        sizeMax: 0.14,
+        lifeMin: 0.28,
+        lifeMax: 0.5,
+        gravity: 7,
+        coneAngle: 1.05,
+        rotAccel: 10,
+      });
     }
   }
 }
 
 function stopGrapple() {
   player.grapple.active = false;
-  grappleLine.visible = false;
+  localWhipRope.setVisible(false);
 }
 
 function fireWeapon() {
@@ -1058,6 +1370,16 @@ function fireWeapon() {
   const origin = player.pos.clone();
   const baseDir = getForwardVector();
   const muzzlePos = new THREE.Vector3(0.3, -0.22, -0.8).applyMatrix4(camera.matrixWorld);
+  const feel = WEAPON_FEEL[w.id];
+  recoilPitchOffset = Math.min(0.24, recoilPitchOffset + THREE.MathUtils.degToRad(feel.pitchKickDeg));
+  recoilYawKick += (Math.random() * 0.7 - 0.35) * THREE.MathUtils.degToRad(feel.pitchKickDeg);
+  addCameraShake(feel.shake);
+  if (feel.physicalImpulse > 0) {
+    const groundScale = player.grounded ? 0.38 : 1.0;
+    player.vel.addScaledVector(baseDir, -feel.physicalImpulse * groundScale);
+    if (player.vel.length() > 62) player.vel.setLength(62);
+  }
+  const heavyTrail = Boolean(w.hasScope || w.id === 'sniper' || w.id === 'rail');
 
   // Collect raycast targets
   const castTargets: THREE.Object3D[] = [];
@@ -1115,10 +1437,15 @@ function fireWeapon() {
     const endPt = hit ? hit.point : origin.clone().addScaledVector(dir, 140);
 
     spawnTracer(tracerStart, endPt, w.tracerColor);
+    if (heavyTrail) {
+      spawnSniperSmokeTrail(tracerStart, endPt, w.tracerColor);
+    }
     room?.send('fire_fx', {
       sx: tracerStart.x, sy: tracerStart.y, sz: tracerStart.z,
       ex: endPt.x, ey: endPt.y, ez: endPt.z,
       color: w.tracerColor,
+      weaponId: w.id,
+      heavyTrail,
     });
 
     if (hit) {
@@ -1131,6 +1458,7 @@ function fireWeapon() {
         const dmg = w.damage * (isHead ? w.headshotMult : 1);
         triggerHitmarker(isHead);
         AudioFX.hit(isHead);
+        if (isHead) spawnHeadshotStarburst(endPt);
         spawnDamagePopup(endPt, isHead ? `CRIT -${dmg}` : `-${dmg}`, isHead ? '#ff2a85' : '#ffffff');
         room?.send('tag_player', {
           targetId: ud.playerId,
@@ -1141,8 +1469,26 @@ function fireWeapon() {
           dirZ: dir.z,
         });
       } else if (ud.isToken && ud.tokenId) {
-        triggerHitmarker(false);
-        AudioFX.hit(false);
+        const tokState = room?.state.tokens.get(ud.tokenId as string);
+        const willBreak = !tokState || tokState.hp <= w.damage + 0.001;
+        triggerHitmarker(willBreak);
+        if (willBreak) {
+          AudioFX.crystalBreakAt(endPt);
+          const tokCol = tokState ? parseInt(tokState.colorHex.replace('#', ''), 16) || 0x00e5ff : 0x00e5ff;
+          spawnVoxelBurst(endPt, new THREE.Vector3(0, 1, 0), tokCol, {
+            count: 18,
+            speedMin: 5,
+            speedMax: 15,
+            sizeMin: 0.1,
+            sizeMax: 0.22,
+            lifeMin: 0.45,
+            lifeMax: 0.85,
+            gravity: 12,
+            rotAccel: 14,
+          });
+        } else {
+          AudioFX.crystalHitAt(endPt);
+        }
         room?.send('damage_token', { tokenId: ud.tokenId, dmg: w.damage });
       } else if (ud.isDrone && ud.droneId) {
         const isHead = Boolean(ud.isHead);
@@ -1154,8 +1500,18 @@ function fireWeapon() {
       } else if (ud.isCrystal) {
         hitObj.visible = false;
         triggerHitmarker(false);
-        AudioFX.hit(false);
-        spawnImpactParticles(endPt, (ud.colorNum as number) || 0x00e5ff, 12);
+        AudioFX.crystalBreakAt(endPt);
+        spawnVoxelBurst(endPt, new THREE.Vector3(0, 1, 0), (ud.colorNum as number) || 0x00e5ff, {
+          count: 16,
+          speedMin: 5,
+          speedMax: 14,
+          sizeMin: 0.09,
+          sizeMax: 0.2,
+          lifeMin: 0.4,
+          lifeMax: 0.78,
+          gravity: 12,
+          rotAccel: 14,
+        });
       } else if (ud.isPracticeTarget && practiceTarget) {
         const isHead = Boolean(ud.isHead);
         const dmg = w.damage * (isHead ? w.headshotMult : 1);
@@ -1234,6 +1590,7 @@ function stepPhysics(dt: number) {
     player.airJumpReady = true;
   } else {
     player.coyoteTimer = Math.max(0, player.coyoteTimer - dt);
+    peakFallSpeed = Math.max(peakFallSpeed, Math.max(0, -player.vel.y));
   }
 
   const jumpDown = isActionDown('jump');
@@ -1246,8 +1603,10 @@ function stepPhysics(dt: number) {
     } else if (player.airJumpReady) {
       player.vel.y = 14.0;
       player.airJumpReady = false;
-      AudioFX.jump();
-      spawnImpactParticles(new THREE.Vector3(player.pos.x, player.pos.y - 1.4, player.pos.z), 0x00e5ff, 6);
+      const feetPos = new THREE.Vector3(player.pos.x, player.pos.y - 1.4, player.pos.z);
+      AudioFX.doubleJumpAt(feetPos, true);
+      spawnDoubleJumpFx(feetPos, 0x00e5ff);
+      room?.send('double_jump_fx', { x: feetPos.x, y: feetPos.y, z: feetPos.z });
     }
   }
   player.jumpHeld = jumpDown;
@@ -1272,6 +1631,8 @@ function stepPhysics(dt: number) {
   // Sub-stepped integration + collision
   const subSteps = 3;
   const subDt = dt / subSteps;
+  lastGroundImpactSpeed = 0;
+  hasLandingHit = false;
   player.grounded = false;
 
   for (let s = 0; s < subSteps; s++) {
@@ -1286,6 +1647,13 @@ function stepPhysics(dt: number) {
           const footY = player.pos.y - 1.5;
           if (footY <= p.maxY + 0.1 && player.pos.y >= p.minY - 0.4 && player.vel.y <= 0) {
             if (footY > p.maxY - 1.2) {
+              if (-player.vel.y > 1) {
+                lastGroundImpactSpeed = Math.max(lastGroundImpactSpeed, -player.vel.y);
+                lastLandingPoint.set(player.pos.x, p.maxY + 0.05, player.pos.z);
+                lastLandingNormal.set(0, 1, 0);
+                lastLandingColor = 0x9be7ff;
+                hasLandingHit = true;
+              }
               player.pos.y = p.maxY + 1.5;
               player.vel.y = 0;
               player.grounded = true;
@@ -1308,6 +1676,13 @@ function stepPhysics(dt: number) {
         const push = sample.val + c.r;
         player.pos.addScaledVector(nVec, push);
         const vn = player.vel.dot(nVec);
+        if (c.isFoot && nVec.y > 0.45 && vn < -1) {
+          lastGroundImpactSpeed = Math.max(lastGroundImpactSpeed, -vn);
+          lastLandingPoint.set(player.pos.x, player.pos.y + c.dy - c.r, player.pos.z);
+          lastLandingNormal.copy(nVec);
+          lastLandingColor = new THREE.Color(sample.asteroid.color).lerp(new THREE.Color(0xffffff), 0.42).getHex();
+          hasLandingHit = true;
+        }
         if (vn < 0) {
           player.vel.addScaledVector(nVec, -vn);
         }
@@ -1318,12 +1693,55 @@ function stepPhysics(dt: number) {
     }
   }
 
+  // Velocity-scaled landing shockwave, camera shake, 3D explosion-derived SFX & server knockback
+  if (!wasGrounded && player.grounded) {
+    const impactSpeed = Math.max(peakFallSpeed, lastGroundImpactSpeed);
+    if (impactSpeed >= 15.5) {
+      const intensity = Math.max(0, Math.min(1, (impactSpeed - 15.5) / (38 - 15.5)));
+      const speed01 = Math.max(0, Math.min(1, (impactSpeed - 15.5) / (52 - 15.5)));
+      addCameraShake(0.24 + 0.48 * intensity);
+      landingPitchDip = Math.max(landingPitchDip, THREE.MathUtils.degToRad(1.8 + 3.4 * intensity));
+      if (intensity >= 0.45) {
+        triggerFovPunch(4 + 4 * intensity, 0.25);
+        player.recoil = Math.max(player.recoil, 0.35);
+      }
+
+      const landPos = hasLandingHit
+        ? lastLandingPoint.clone()
+        : new THREE.Vector3(player.pos.x, player.pos.y - 1.45, player.pos.z);
+      const landNormal = hasLandingHit ? lastLandingNormal.clone() : new THREE.Vector3(0, 1, 0);
+      const landColor = hasLandingHit ? lastLandingColor : 0xbce6ff;
+
+      spawnLandingImpactFx(landPos, landNormal, intensity, landColor);
+      AudioFX.landAt(landPos, intensity, speed01, true);
+      if (gameMode === 'ctf' && room) {
+        room.send('landing_impact', {
+          x: landPos.x,
+          y: landPos.y,
+          z: landPos.z,
+          nx: landNormal.x,
+          ny: landNormal.y,
+          nz: landNormal.z,
+          speed: impactSpeed,
+          color: landColor,
+        });
+      }
+    }
+    peakFallSpeed = 0;
+    lastGroundImpactSpeed = 0;
+    hasLandingHit = false;
+  } else if (player.grounded) {
+    peakFallSpeed = 0;
+  }
+  wasGrounded = player.grounded;
+
   // Void Fall Recovery (returns carried token to spawn + 5s respawn cooldown on random asteroid)
   if (player.pos.y < -82 || player.pos.length() > 310) {
     if (gameMode === 'gauntlet') {
       player.pos.set(0, 2.5, 4);
       player.vel.set(0, 0, 0);
       stopGrapple();
+      resetLandingTracking();
       player.damagePulse = 1.0;
       AudioFX.damage();
       showBanner('VOID DRIFT — RETURNED TO START', '#ff2a85', 2.6);
@@ -1341,6 +1759,7 @@ function stepPhysics(dt: number) {
       room?.send('void_death');
       player.vel.set(0, 0, 0);
       stopGrapple();
+      resetLandingTracking();
       player.damagePulse = 1.0;
       AudioFX.damage();
       player.carriedWord = '';
@@ -1374,6 +1793,8 @@ async function connectLAN() {
       player.pos.set(0, -9.5, 7.2);
       player.vel.set(0, 0, 0);
       stopGrapple();
+      resetLandingTracking();
+      AudioFX.warpLaunch();
       showBanner(`NEW SECTOR SEED: ${data.seed}`, '#00e5ff', 2.6);
     }
   });
@@ -1416,14 +1837,85 @@ async function connectLAN() {
     }
   );
 
-  room.onMessage('fire_fx', (d: { sx: number; sy: number; sz: number; ex: number; ey: number; ez: number; color: number }) => {
-    spawnTracer(new THREE.Vector3(d.sx, d.sy, d.sz), new THREE.Vector3(d.ex, d.ey, d.ez), d.color || 0x00e5ff);
-  });
+  room.onMessage(
+    'fire_fx',
+    (d: {
+      sx: number;
+      sy: number;
+      sz: number;
+      ex: number;
+      ey: number;
+      ez: number;
+      color: number;
+      weaponId?: string;
+      heavyTrail?: boolean;
+    }) => {
+      const start = new THREE.Vector3(d.sx, d.sy, d.sz);
+      const end = new THREE.Vector3(d.ex, d.ey, d.ez);
+      const col = d.color || 0x00e5ff;
+      spawnTracer(start, end, col);
+      if (d.heavyTrail) {
+        spawnSniperSmokeTrail(start, end, col);
+      }
+      const wId = (d.weaponId && WEAPONS[d.weaponId as WeaponId] ? d.weaponId : 'pulse') as WeaponId;
+      AudioFX.shootAt(wId, start);
+    }
+  );
+
+  room.onMessage(
+    'double_jump_fx',
+    (d: { x: number; y: number; z: number; colorHex?: string }) => {
+      const p = new THREE.Vector3(d.x, d.y, d.z);
+      const col = d.colorHex ? parseInt(d.colorHex.replace('#', ''), 16) || 0x00e5ff : 0x00e5ff;
+      spawnDoubleJumpFx(p, col);
+      AudioFX.doubleJumpAt(p, false);
+    }
+  );
+
+  room.onMessage(
+    'landing_impact',
+    (d: {
+      x: number;
+      y: number;
+      z: number;
+      nx: number;
+      ny: number;
+      nz: number;
+      intensity: number;
+      speed01: number;
+      color: number;
+    }) => {
+      const p = new THREE.Vector3(d.x, d.y, d.z);
+      const n = new THREE.Vector3(d.nx, d.ny, d.nz);
+      spawnLandingImpactFx(p, n, d.intensity, d.color || 0xbce6ff);
+      AudioFX.landAt(p, d.intensity, d.speed01, false);
+    }
+  );
+
+  room.onMessage(
+    'landing_knockback',
+    (d: { ix: number; iy: number; iz: number; shake?: number }) => {
+      if (isLocalRespawning()) return;
+      if (player.grounded && player.vel.y < 0 && d.iy > 0) {
+        player.vel.y = 0;
+      }
+      player.vel.x += d.ix || 0;
+      player.vel.y += d.iy || 0;
+      player.vel.z += d.iz || 0;
+      if (player.vel.length() > 62) {
+        player.vel.setLength(62);
+      }
+      addCameraShake(d.shake || 0.25);
+    }
+  );
 
   room.onMessage('token_claimed', (d: { playerId: string; playerName: string; word: string; colorHex: string; x: number; y: number; z: number }) => {
-    spawnImpactParticles(new THREE.Vector3(d.x, d.y, d.z), parseInt(d.colorHex.replace('#', ''), 16) || 0x00e5ff, 14);
+    const pos = new THREE.Vector3(d.x, d.y, d.z);
+    spawnImpactParticles(pos, parseInt(d.colorHex.replace('#', ''), 16) || 0x00e5ff, 14);
     if (d.playerId === room?.sessionId) {
       showBanner('+1 TOKEN IN WALLET — BANK IN ATRIUM OR RISK MORE!', d.colorHex, 3.2);
+    } else {
+      AudioFX.crystalBreakAt(pos);
     }
   });
 
@@ -1589,6 +2081,7 @@ async function connectLAN() {
     } catch {
       // Browser may require a direct click from non-host clients
     }
+    AudioFX.warpLaunch();
     showBanner('MATCH STARTED — BREAK CRYSTALS & ANSWER TO EARN TOKENS!', '#00e5ff', 3.5);
   });
 
@@ -1603,8 +2096,13 @@ async function connectLAN() {
       totalBanked: number;
       colorHex: string;
     }) => {
+      const bankPos = new THREE.Vector3(0, -10.5, 0);
+      AudioFX.captureExplosionAt(bankPos);
       AudioFX.bankTokens(d.count);
-      spawnDepositExplosion(new THREE.Vector3(0, -10.5, 0), d.count, d.points, d.colorHex);
+      const bankDist = player.pos.distanceTo(bankPos);
+      const bankFalloff = Math.max(0.18, 1 - bankDist / 260);
+      triggerExplosionShake(0.65 * bankFalloff, 0.25, 0.35 * bankFalloff);
+      spawnDepositExplosion(bankPos, d.count, d.points, d.colorHex);
       if (d.playerId === room?.sessionId) {
         localWalletTokens = 0;
         localBankedTokens = d.totalBanked;
@@ -1714,6 +2212,7 @@ async function connectLAN() {
       isSentinel?: boolean;
     }) => {
       player.damagePulse = 1.0;
+      addCameraShake(d.headshot || d.shieldBroken ? 0.55 : 0.34);
       if (d.shieldBroken) {
         AudioFX.shieldBreak();
       } else {
@@ -1748,8 +2247,10 @@ async function connectLAN() {
   room.onMessage(
     'sentinel_shield_break',
     (d: { playerId: string; playerName: string; x: number; y: number; z: number }) => {
-      AudioFX.shieldBreak();
       const p = new THREE.Vector3(d.x, d.y, d.z);
+      AudioFX.shieldBreakAt(p);
+      const distFalloff = Math.max(0.12, 1 - player.pos.distanceTo(p) / 220);
+      addCameraShake(0.45 * distFalloff);
       spawnImpactParticles(p, 0x00e5ff, 22);
       spawnShockwaveRing(p, new THREE.Vector3(0, 1, 0), 0x00e5ff, 9.5, 0.36);
       if (d.playerId !== room?.sessionId) {
@@ -1761,8 +2262,10 @@ async function connectLAN() {
   room.onMessage(
     'sentinel_destroyed',
     (d: { attackerName: string; targetName: string; x: number; y: number; z: number }) => {
-      AudioFX.sentinelExplode();
       const p = new THREE.Vector3(d.x, d.y, d.z);
+      AudioFX.sentinelExplodeAt(p);
+      const distFalloff = Math.max(0.2, 1 - player.pos.distanceTo(p) / 300);
+      triggerExplosionShake(0.9 * distFalloff, 0.38, 0.58 * distFalloff);
       spawnImpactParticles(p, 0xffab00, 26);
       spawnImpactParticles(p, 0x00e5ff, 18);
       spawnShockwaveRing(p, new THREE.Vector3(0, 1, 0), 0xffab00, 14, 0.48);
@@ -1776,7 +2279,19 @@ async function connectLAN() {
 
   room.onMessage(
     'tag_feed',
-    (d: { attackerName: string; targetName: string; headshot: boolean; distance: number }) => {
+    (d: {
+      attackerName: string;
+      targetName: string;
+      headshot: boolean;
+      distance: number;
+      x?: number;
+      y?: number;
+      z?: number;
+      colorHex?: string;
+    }) => {
+      if (typeof d.x === 'number' && typeof d.y === 'number' && typeof d.z === 'number') {
+        spawnPlayerKillShatter(new THREE.Vector3(d.x, d.y, d.z), d.colorHex || '#00e5ff');
+      }
       const feed = document.getElementById('tag-feed');
       if (!feed) return;
       const row = document.createElement('div');
@@ -1831,6 +2346,7 @@ async function connectLAN() {
     player.vel.set(0, 0, 0);
     player.yaw = d.yaw || 0;
     player.pitch = 0;
+    resetLandingTracking();
     gunGroup.visible = !isSpectating;
     showBanner(`SPAWNED AT ${(d.label || 'SECTOR').toUpperCase()}`, '#00e5ff', 2.4);
   });
@@ -2118,7 +2634,6 @@ async function connectLAN() {
         remotePlayers.set(id, av);
       }
       av.group.visible = alive;
-      av.grappleLine.visible = alive && !p.spectating && p.grappleActive;
       av.updateFromState(0.033, {
         x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch, speed: p.speed,
         weaponId: p.weaponId, carriedWord: p.carriedWord, carriedColor: p.carriedColor,
@@ -3188,7 +3703,8 @@ function animate() {
     fpSentinelRig.update(false, false, 0, dt, elapsed);
     fpPrismBeam.hide();
     gunGroup.visible = false;
-    grappleLine.visible = false;
+    localWhipRope.setVisible(false);
+    leftGrappleArm.pivot.visible = false;
     muzzleFlashMesh.visible = false;
     muzzleFlashLight.intensity = 0;
     zoomAmount = 0;
@@ -3391,8 +3907,65 @@ function animate() {
     camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
   }
 
+  // Decay & apply camera shake, swing rumble, swing bank roll, weapon recoil, and landing dip
+  if (aftershockTimer > 0) {
+    aftershockTimer -= dt;
+    if (aftershockTimer <= 0) {
+      addCameraShake(aftershockTrauma);
+      aftershockTrauma = 0;
+    }
+  }
+  recoilPitchOffset += (0 - recoilPitchOffset) * Math.min(1, dt * 11);
+  recoilYawKick += (0 - recoilYawKick) * Math.min(1, dt * 13);
+  landingPitchDip += (0 - landingPitchDip) * Math.min(1, dt * 11);
+  cameraShakeTrauma = Math.max(0, cameraShakeTrauma - dt * 2.05);
+  fovPunchOffset = Math.abs(fovPunchOffset) <= fovPunchDecay * dt
+    ? 0
+    : fovPunchOffset - Math.sign(fovPunchOffset) * fovPunchDecay * dt;
+
+  let swingRumble = 0;
+  let targetSwingRoll = 0;
+  if (!respawning && !isSpectating && player.grapple.active) {
+    const speed = player.vel.length();
+    const dist = player.pos.distanceTo(player.grapple.point);
+    const stretch = Math.max(0, dist - player.grapple.restLen);
+    swingRumble = Math.min(0.24, Math.max(0, (speed - 16) / 40) * 0.16 + Math.min(0.08, stretch * 0.004));
+    const camRightLatX = Math.cos(player.yaw);
+    const camRightLatZ = -Math.sin(player.yaw);
+    const lateralSpeed = player.vel.x * camRightLatX + player.vel.z * camRightLatZ;
+    targetSwingRoll = Math.max(-0.075, Math.min(0.075, (-lateralSpeed / 48) * 0.065)) * (1 - zoomAmount * 0.72);
+  }
+  swingRoll += (targetSwingRoll - swingRoll) * Math.min(1, dt * 8.5);
+
+  if (!respawning) {
+    const zoomDamp = 1 - zoomAmount * 0.72;
+    const totalTrauma = Math.min(1, Math.hypot(cameraShakeTrauma, swingRumble));
+    const shakePow = totalTrauma * totalTrauma * zoomDamp;
+    const st = elapsed * 28 + shakeSeed;
+    const sPitch = (Math.sin(st * 1.13) * 0.6 + Math.sin(st * 2.71 + 1.4) * 0.4) * THREE.MathUtils.degToRad(4.0) * shakePow;
+    const sYaw = (Math.sin(st * 1.37 + 2.1) * 0.6 + Math.cos(st * 2.33 + 0.7) * 0.4) * THREE.MathUtils.degToRad(2.5) * shakePow;
+    const sRoll = (Math.sin(st * 1.61 + 0.9) * 0.6 + Math.sin(st * 3.07 + 2.8) * 0.4) * THREE.MathUtils.degToRad(3.8) * shakePow;
+
+    const viewPitch = Math.max(-Math.PI * 0.49, Math.min(Math.PI * 0.49, player.pitch + recoilPitchOffset - landingPitchDip + sPitch));
+    const viewYaw = player.yaw + recoilYawKick + sYaw;
+    const viewRoll = swingRoll + sRoll;
+    camera.rotation.set(viewPitch, viewYaw, viewRoll, 'YXZ');
+
+    if (shakePow > 0.0005) {
+      const pX = (Math.sin(st * 1.9 + 0.4) * 0.6 + Math.cos(st * 3.4) * 0.4) * 0.06 * shakePow;
+      const pY = (Math.cos(st * 2.1 + 1.7) * 0.6 + Math.sin(st * 3.1) * 0.4) * 0.06 * shakePow;
+      const pZ = -0.1 * shakePow;
+      camRightScratch.set(1, 0, 0).applyQuaternion(camera.quaternion);
+      camUpScratch.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      camFwdScratch.set(0, 0, -1).applyQuaternion(camera.quaternion);
+      camera.position.addScaledVector(camRightScratch, pX);
+      camera.position.addScaledVector(camUpScratch, pY);
+      camera.position.addScaledVector(camFwdScratch, pZ);
+    }
+  }
+
   remotePlayers.forEach((rp) => {
-    if (rp.group.visible) rp.tick(dt);
+    if (rp.group.visible) rp.tick(dt, camera.position);
   });
 
   if (activeQuiz) {
@@ -3467,8 +4040,8 @@ function animate() {
     ? 64
     : isSpectating
       ? 68
-      : 80 + Math.min(18, (player.vel.length() / 46) * 18) * (1 - zoomAmount * 0.85);
-  const targetFov = baseFov / (isSpectating || respawning || quizOpen ? 1 : zoomMult);
+      : 80 + Math.min(18, (player.vel.length() / 46) * 18) * (1 - zoomAmount * 0.85) + fovPunchOffset;
+  const targetFov = Math.max(25, Math.min(130, baseFov / (isSpectating || respawning || quizOpen ? 1 : zoomMult)));
   if (Math.abs(targetFov - camera.fov) > 0.05) {
     camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 10);
     camera.updateProjectionMatrix();
@@ -3537,32 +4110,60 @@ function animate() {
   }
 
   camera.updateMatrixWorld(true);
+  camFwdScratch.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  camUpScratch.set(0, 1, 0).applyQuaternion(camera.quaternion);
+  AudioFX.updateListener(camera.position, camFwdScratch, camUpScratch);
 
   if (viewmodelMesh) {
     const sway = Math.sin(elapsed * 8) * Math.min(1, player.vel.length() / 20) * 0.015;
     gunGroup.position.set(0.34 + sway, -0.27 - player.recoil * 0.04, -0.56 + player.recoil * 0.08);
-    if (player.grapple.active) {
-      gunGroup.lookAt(player.grapple.point);
-      gunGroup.rotateY(Math.PI);
-    } else {
-      const targetQuat = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(player.recoil * 0.25 - (player.reloading ? 0.65 : 0), 0, 0, 'YXZ')
-      );
-      gunGroup.quaternion.slerp(targetQuat, Math.min(1, dt * 16));
-    }
+    const targetQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(player.recoil * 0.25 - (player.reloading ? 0.65 : 0), 0, 0, 'YXZ')
+    );
+    gunGroup.quaternion.slerp(targetQuat, Math.min(1, dt * 16));
     gunGroup.updateMatrixWorld(true);
   }
 
-  // Local Grapple Rope (emanates directly from the blaster muzzle)
-  if (player.grapple.active && !respawning && !isSpectating) {
-    grappleLine.visible = true;
-    const startPt = new THREE.Vector3(0, 0.04, -0.38).applyMatrix4(gunGroup.matrixWorld);
-    const attr = grappleLine.geometry.attributes.position as THREE.BufferAttribute;
-    attr.setXYZ(0, startPt.x, startPt.y, startPt.z);
-    attr.setXYZ(1, player.grapple.point.x, player.grapple.point.y, player.grapple.point.z);
-    attr.needsUpdate = true;
+  // Left-hand Grapple Launcher Arm & Volumetric Whipping Rope (right-hand gun stays free to aim)
+  const grappleVisualActive = player.grapple.active && !respawning && !isSpectating && !quizOpen;
+  const targetRaise = grappleVisualActive ? 1 : 0;
+  player.grapple.armRaise += (targetRaise - player.grapple.armRaise) * Math.min(1, dt * 11);
+  if (Math.abs(targetRaise - player.grapple.armRaise) < 0.01) player.grapple.armRaise = targetRaise;
+  const showArm = !respawning && !isSpectating && !quizOpen && player.grapple.armRaise > 0.02;
+  leftGrappleArm.pivot.visible = showArm;
+  if (showArm) {
+    leftGrappleArm.pivot.position.lerpVectors(grappleStowedPos, grappleRaisedPos, player.grapple.armRaise);
+    if (grappleVisualActive) {
+      leftGrappleArm.pivot.updateMatrixWorld(true);
+      leftGrappleArm.pivot.getWorldPosition(grappleNozzleScratch);
+      grappleToHookScratch.subVectors(player.grapple.point, grappleNozzleScratch);
+      if (grappleToHookScratch.lengthSq() > 0.001) {
+        grappleLookMatScratch.lookAt(grappleNozzleScratch, player.grapple.point, camUpScratch);
+        grappleTargetQuatScratch.setFromRotationMatrix(grappleLookMatScratch);
+        // Convert desired world rotation into camera-local rotation
+        const invCamQ = camera.quaternion.clone().invert();
+        grappleTargetQuatScratch.premultiply(invCamQ);
+        leftGrappleArm.pivot.quaternion.slerp(grappleTargetQuatScratch, Math.min(1, dt * 22));
+      }
+    } else {
+      grappleTargetQuatScratch.setFromEuler(new THREE.Euler(-0.3, -0.1, 0, 'YXZ'));
+      leftGrappleArm.pivot.quaternion.slerp(grappleTargetQuatScratch, Math.min(1, dt * 10));
+    }
+    leftGrappleArm.pivot.updateMatrixWorld(true);
+  }
+
+  if (grappleVisualActive) {
+    player.grapple.elapsed += dt;
+    leftGrappleArm.nozzle.getWorldPosition(grappleNozzleScratch);
+    localWhipRope.update(
+      grappleNozzleScratch,
+      player.grapple.point,
+      camera.position,
+      player.grapple.elapsed,
+      player.grapple.seed
+    );
   } else {
-    grappleLine.visible = false;
+    localWhipRope.setVisible(false);
   }
 
   // Animated props, tokens, pickups
@@ -3682,7 +4283,29 @@ function animate() {
     const p = particles[i];
     p.life -= dt;
     p.vel.y -= (p.gravity ?? 18) * dt;
+    if (p.drag && p.drag > 0) {
+      const d = Math.max(0, 1 - p.drag * dt);
+      p.vel.multiplyScalar(d);
+    }
     p.mesh.position.addScaledVector(p.vel, dt);
+    if (p.bounce && asteroids.length > 0) {
+      const samp = sampleWorldField(asteroids, p.mesh.position.x, p.mesh.position.y, p.mesh.position.z);
+      if (samp.val > -0.15 && samp.asteroid) {
+        const n = sampleWorldNormal(samp.asteroid, p.mesh.position.x, p.mesh.position.y, p.mesh.position.z);
+        const vn = p.vel.x * n.x + p.vel.y * n.y + p.vel.z * n.z;
+        if (vn < 0) {
+          p.mesh.position.x += n.x * (samp.val + 0.16);
+          p.mesh.position.y += n.y * (samp.val + 0.16);
+          p.mesh.position.z += n.z * (samp.val + 0.16);
+          p.vel.x = (p.vel.x - 1.55 * vn * n.x) * 0.65;
+          p.vel.y = (p.vel.y - 1.55 * vn * n.y) * 0.65;
+          p.vel.z = (p.vel.z - 1.55 * vn * n.z) * 0.65;
+        }
+      }
+    }
+    if (p.rotAccel) {
+      p.rotSpeed = (p.rotSpeed ?? 0) + p.rotAccel * dt;
+    }
     if (p.rotSpeed) {
       if (p.rotAxis) {
         p.mesh.rotateOnAxis(p.rotAxis, p.rotSpeed * dt);
@@ -3691,13 +4314,15 @@ function animate() {
         p.mesh.rotation.x += p.rotSpeed * 0.7 * dt;
       }
     }
-    const scale = p.maxLife
-      ? Math.max(0.01, (p.life / p.maxLife) * 1.15)
+    const lifeFrac = p.maxLife
+      ? Math.max(0.01, p.life / p.maxLife)
       : Math.max(0.01, p.life * 2.2);
     if (p.scaleVec) {
-      p.mesh.scale.copy(p.scaleVec).multiplyScalar(scale);
+      p.mesh.scale.copy(p.scaleVec).multiplyScalar(lifeFrac * 1.15);
+    } else if (p.baseScale !== undefined) {
+      p.mesh.scale.setScalar(p.baseScale * lifeFrac);
     } else {
-      p.mesh.scale.setScalar(scale);
+      p.mesh.scale.setScalar(lifeFrac);
     }
     if (p.life <= 0) {
       scene.remove(p.mesh);
@@ -3836,10 +4461,13 @@ async function boot() {
   const bar = document.getElementById('boot-bar')!;
   const sub = document.getElementById('boot-sub')!;
 
-  await Assets.preloadAll((pct, label) => {
-    bar.style.width = `${pct}%`;
-    sub.textContent = `LOADING ${label} (${pct}%)`;
-  });
+  await Promise.all([
+    Assets.preloadAll((pct, label) => {
+      bar.style.width = `${pct}%`;
+      sub.textContent = `LOADING ${label} (${pct}%)`;
+    }),
+    AudioFX.preloadAll(),
+  ]);
   weaponIcons = generateWeaponIcons();
 
   try {

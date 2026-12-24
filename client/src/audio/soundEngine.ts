@@ -1,8 +1,59 @@
+import type * as THREE from 'three';
 import { WeaponId } from '../../../shared/lexiconData';
+
+const SFX_KEYS = [
+  'shoot_sniper',
+  'shoot_rail',
+  'shoot_carbine',
+  'shoot_pulse',
+  'shoot_burst',
+  'shoot_scatter',
+  'shoot_twin',
+  'grapple',
+  'warp_launch',
+  'capture',
+  'crystal_break',
+  'crystal_hit',
+  'land',
+] as const;
+
+type SfxKey = (typeof SFX_KEYS)[number];
+
+const CLIP_GAIN: Record<SfxKey, number> = {
+  shoot_sniper: 0.96,
+  shoot_rail: 0.9,
+  shoot_scatter: 0.94,
+  shoot_carbine: 0.82,
+  shoot_twin: 0.82,
+  shoot_pulse: 0.76,
+  shoot_burst: 0.68,
+  grapple: 0.86,
+  warp_launch: 1.05,
+  capture: 1.05,
+  land: 0.56,
+  crystal_break: 0.96,
+  crystal_hit: 0.84,
+};
+
+interface PlayOpts {
+  pos?: THREE.Vector3;
+  maxDistance?: number;
+  spatialBlend?: number;
+  volumeScale?: number;
+  pitchScale?: number;
+  pitchMin?: number;
+  pitchMax?: number;
+}
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private rawBuffers = new Map<string, ArrayBuffer>();
+  private buffers = new Map<string, AudioBuffer>();
+  private decodingKeys = new Set<string>();
+  private preloadPromise: Promise<void> | null = null;
+  private listenerPos = { x: 0, y: 0, z: 0 };
   public muted = false;
 
   init() {
@@ -10,13 +61,209 @@ class SoundEngine {
       if (this.ctx.state === 'suspended') {
         void this.ctx.resume();
       }
+      this.decodePendingBuffers();
       return;
     }
-    const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AC =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return;
+
     this.ctx = new AC();
     this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.value = 0.28;
-    this.masterGain.connect(this.ctx.destination);
+    this.masterGain.gain.value = 0.52;
+
+    this.compressor = this.ctx.createDynamicsCompressor();
+    this.compressor.threshold.value = -10;
+    this.compressor.knee.value = 16;
+    this.compressor.ratio.value = 4;
+    this.compressor.attack.value = 0.003;
+    this.compressor.release.value = 0.12;
+
+    this.masterGain.connect(this.compressor);
+    this.compressor.connect(this.ctx.destination);
+    this.decodePendingBuffers();
+  }
+
+  async preloadAll(): Promise<void> {
+    if (this.preloadPromise) return this.preloadPromise;
+    this.preloadPromise = (async () => {
+      await Promise.all(
+        SFX_KEYS.map(async (key) => {
+          try {
+            const res = await fetch(`/audio/sfx/${key}.wav`);
+            if (!res.ok) return;
+            const buf = await res.arrayBuffer();
+            this.rawBuffers.set(key, buf);
+            if (this.ctx) {
+              await this.decodeOne(key, buf);
+            }
+          } catch {
+            // Silently keep procedural fallback if network/fetch fails
+          }
+        })
+      );
+    })();
+    return this.preloadPromise;
+  }
+
+  private decodePendingBuffers() {
+    if (!this.ctx) return;
+    this.rawBuffers.forEach((raw, key) => {
+      if (!this.buffers.has(key) && !this.decodingKeys.has(key)) {
+        void this.decodeOne(key, raw);
+      }
+    });
+  }
+
+  private async decodeOne(key: string, raw: ArrayBuffer): Promise<void> {
+    if (!this.ctx || this.buffers.has(key) || this.decodingKeys.has(key)) return;
+    this.decodingKeys.add(key);
+    try {
+      const decoded = await this.ctx.decodeAudioData(raw.slice(0));
+      this.buffers.set(key, decoded);
+    } catch {
+      // Leave fallback enabled if decode fails
+    } finally {
+      this.decodingKeys.delete(key);
+    }
+  }
+
+  updateListener(pos: THREE.Vector3, forward: THREE.Vector3, up: THREE.Vector3) {
+    this.listenerPos.x = pos.x;
+    this.listenerPos.y = pos.y;
+    this.listenerPos.z = pos.z;
+
+    if (!this.ctx) return;
+    const l = this.ctx.listener as AudioListener & {
+      positionX?: AudioParam;
+      positionY?: AudioParam;
+      positionZ?: AudioParam;
+      forwardX?: AudioParam;
+      forwardY?: AudioParam;
+      forwardZ?: AudioParam;
+      upX?: AudioParam;
+      upY?: AudioParam;
+      upZ?: AudioParam;
+      setPosition?: (x: number, y: number, z: number) => void;
+      setOrientation?: (
+        fx: number,
+        fy: number,
+        fz: number,
+        ux: number,
+        uy: number,
+        uz: number
+      ) => void;
+    };
+    const t = this.ctx.currentTime;
+    if (l.positionX && l.positionY && l.positionZ) {
+      l.positionX.setValueAtTime(pos.x, t);
+      l.positionY.setValueAtTime(pos.y, t);
+      l.positionZ.setValueAtTime(pos.z, t);
+    } else if (l.setPosition) {
+      l.setPosition(pos.x, pos.y, pos.z);
+    }
+    if (l.forwardX && l.forwardY && l.forwardZ && l.upX && l.upY && l.upZ) {
+      l.forwardX.setValueAtTime(forward.x, t);
+      l.forwardY.setValueAtTime(forward.y, t);
+      l.forwardZ.setValueAtTime(forward.z, t);
+      l.upX.setValueAtTime(up.x, t);
+      l.upY.setValueAtTime(up.y, t);
+      l.upZ.setValueAtTime(up.z, t);
+    } else if (l.setOrientation) {
+      l.setOrientation(forward.x, forward.y, forward.z, up.x, up.y, up.z);
+    }
+  }
+
+  private routeOutput(node: AudioNode, gainVal: number, opts?: PlayOpts): boolean {
+    if (!this.ctx || !this.masterGain) return false;
+    const pos = opts?.pos;
+    const blend = Math.max(0, Math.min(1, opts?.spatialBlend ?? (pos ? 1 : 0)));
+    if (!pos || blend <= 0.001) {
+      const g = this.ctx.createGain();
+      g.gain.value = gainVal;
+      node.connect(g);
+      g.connect(this.masterGain);
+      return true;
+    }
+
+    const maxDist = Math.max(4, opts?.maxDistance ?? 100);
+    const dx = pos.x - this.listenerPos.x;
+    const dy = pos.y - this.listenerPos.y;
+    const dz = pos.z - this.listenerPos.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist >= maxDist) return false;
+
+    const atten = Math.pow(1 - Math.max(0, Math.min(1, dist / maxDist)), 1.85);
+    const totalGain = gainVal * atten;
+    if (totalGain <= 0.0005) return false;
+
+    const panner = this.ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'linear';
+    panner.refDistance = 1;
+    panner.maxDistance = maxDist;
+    panner.rolloffFactor = 0;
+
+    const pExt = panner as PannerNode & {
+      setPosition?: (x: number, y: number, z: number) => void;
+    };
+    const t = this.ctx.currentTime;
+    if (panner.positionX && panner.positionY && panner.positionZ) {
+      panner.positionX.setValueAtTime(pos.x, t);
+      panner.positionY.setValueAtTime(pos.y, t);
+      panner.positionZ.setValueAtTime(pos.z, t);
+    } else if (pExt.setPosition) {
+      pExt.setPosition(pos.x, pos.y, pos.z);
+    }
+
+    const wet = this.ctx.createGain();
+    wet.gain.value = totalGain * blend;
+    node.connect(wet);
+    wet.connect(panner);
+    panner.connect(this.masterGain);
+
+    if (blend < 0.999) {
+      const dry = this.ctx.createGain();
+      dry.gain.value = totalGain * (1 - blend);
+      node.connect(dry);
+      dry.connect(this.masterGain);
+    }
+    return true;
+  }
+
+  private playBuffer(key: SfxKey, opts: PlayOpts = {}): boolean {
+    if (this.muted || !this.ctx || !this.masterGain) return false;
+    const buf = this.buffers.get(key);
+    if (!buf) {
+      this.decodePendingBuffers();
+      return false;
+    }
+
+    const gainVal = (CLIP_GAIN[key] ?? 1.0) * (opts.volumeScale ?? 1.0);
+    const pMin = opts.pitchMin ?? 0.97;
+    const pMax = opts.pitchMax ?? 1.03;
+    const jitter = pMin + Math.random() * (pMax - pMin);
+    const rate = Math.max(0.4, Math.min(2.2, jitter * (opts.pitchScale ?? 1.0)));
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+
+    // Early-out silently if outside maxDistance so caller does not fall back to 2D synth
+    if (opts.pos && (opts.spatialBlend ?? 1) > 0.001) {
+      const maxDist = Math.max(4, opts.maxDistance ?? 100);
+      const dist = Math.hypot(
+        opts.pos.x - this.listenerPos.x,
+        opts.pos.y - this.listenerPos.y,
+        opts.pos.z - this.listenerPos.z
+      );
+      if (dist >= maxDist) return true;
+    }
+
+    if (!this.routeOutput(src, gainVal, opts)) return true;
+    src.start(this.ctx.currentTime);
+    return true;
   }
 
   private playTone(
@@ -25,7 +272,8 @@ class SoundEngine {
     duration: number,
     type: OscillatorType = 'sine',
     gainPeak = 0.4,
-    delay = 0
+    delay = 0,
+    opts?: PlayOpts
   ) {
     if (this.muted || !this.ctx || !this.masterGain) return;
     const t0 = this.ctx.currentTime + delay;
@@ -38,12 +286,16 @@ class SoundEngine {
     g.gain.linearRampToValueAtTime(gainPeak, t0 + 0.008);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
     osc.connect(g);
-    g.connect(this.masterGain);
+    if (!this.routeOutput(g, opts?.volumeScale ?? 1, opts)) {
+      osc.disconnect();
+      g.disconnect();
+      return;
+    }
     osc.start(t0);
     osc.stop(t0 + duration + 0.02);
   }
 
-  private playNoise(duration: number, filterFreq = 1200, gainPeak = 0.25) {
+  private playNoise(duration: number, filterFreq = 1200, gainPeak = 0.25, opts?: PlayOpts) {
     if (this.muted || !this.ctx || !this.masterGain) return;
     const sampleRate = this.ctx.sampleRate;
     const len = Math.floor(sampleRate * duration);
@@ -61,33 +313,58 @@ class SoundEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
     src.connect(filter);
     filter.connect(g);
-    g.connect(this.masterGain);
+    if (!this.routeOutput(g, opts?.volumeScale ?? 1, opts)) {
+      src.disconnect();
+      filter.disconnect();
+      g.disconnect();
+      return;
+    }
     src.start(t0);
+  }
+
+  private playShootSynth(weaponId: WeaponId, opts?: PlayOpts) {
+    if (weaponId === 'scatter') {
+      this.playNoise(0.18, 850, 0.5, opts);
+      this.playTone(220, 55, 0.17, 'sawtooth', 0.45, 0, opts);
+    } else if (weaponId === 'rail') {
+      this.playTone(1400, 180, 0.24, 'sawtooth', 0.45, 0, opts);
+      this.playTone(900, 120, 0.28, 'triangle', 0.35, 0.02, opts);
+    } else if (weaponId === 'sniper') {
+      this.playTone(1850, 140, 0.3, 'sawtooth', 0.5, 0, opts);
+      this.playNoise(0.16, 1600, 0.3, opts);
+    } else if (weaponId === 'burst') {
+      this.playTone(760, 220, 0.075, 'square', 0.26, 0, opts);
+    } else if (weaponId === 'carbine') {
+      this.playTone(540, 130, 0.12, 'sawtooth', 0.34, 0, opts);
+      this.playNoise(0.08, 1200, 0.22, opts);
+    } else if (weaponId === 'twin') {
+      this.playTone(880, 260, 0.1, 'triangle', 0.3, 0, opts);
+      this.playTone(660, 210, 0.1, 'sawtooth', 0.22, 0.02, opts);
+    } else {
+      this.playTone(680, 160, 0.11, 'triangle', 0.36, 0, opts);
+      this.playNoise(0.06, 2200, 0.15, opts);
+    }
   }
 
   shoot(weaponId: WeaponId) {
     this.init();
-    if (weaponId === 'scatter') {
-      this.playNoise(0.18, 850, 0.5);
-      this.playTone(220, 55, 0.17, 'sawtooth', 0.45);
-    } else if (weaponId === 'rail') {
-      this.playTone(1400, 180, 0.24, 'sawtooth', 0.45);
-      this.playTone(900, 120, 0.28, 'triangle', 0.35, 0.02);
-    } else if (weaponId === 'sniper') {
-      this.playTone(1850, 140, 0.3, 'sawtooth', 0.5);
-      this.playNoise(0.16, 1600, 0.3);
-    } else if (weaponId === 'burst') {
-      this.playTone(760, 220, 0.075, 'square', 0.26);
-    } else if (weaponId === 'carbine') {
-      this.playTone(540, 130, 0.12, 'sawtooth', 0.34);
-      this.playNoise(0.08, 1200, 0.22);
-    } else if (weaponId === 'twin') {
-      this.playTone(880, 260, 0.1, 'triangle', 0.3);
-      this.playTone(660, 210, 0.1, 'sawtooth', 0.22, 0.02);
-    } else {
-      this.playTone(680, 160, 0.11, 'triangle', 0.36);
-      this.playNoise(0.06, 2200, 0.15);
-    }
+    const key = (`shoot_${weaponId}` as SfxKey);
+    if (this.playBuffer(key, { pitchMin: 0.97, pitchMax: 1.03 })) return;
+    this.playShootSynth(weaponId);
+  }
+
+  shootAt(weaponId: WeaponId, pos: THREE.Vector3) {
+    if (this.muted || !this.ctx) return;
+    const key = (`shoot_${weaponId}` as SfxKey);
+    const opts: PlayOpts = {
+      pos,
+      maxDistance: 165,
+      spatialBlend: 0.95,
+      pitchMin: 0.97,
+      pitchMax: 1.03,
+    };
+    if (this.playBuffer(key, opts)) return;
+    this.playShootSynth(weaponId, opts);
   }
 
   hit(headshot = false) {
@@ -102,8 +379,99 @@ class SoundEngine {
 
   grapple() {
     this.init();
+    if (this.playBuffer('grapple', { pitchMin: 0.97, pitchMax: 1.03 })) return;
     this.playTone(280, 960, 0.13, 'sine', 0.34);
     this.playNoise(0.08, 2800, 0.14);
+  }
+
+  grappleAt(pos: THREE.Vector3) {
+    this.init();
+    const opts: PlayOpts = {
+      pos,
+      maxDistance: 145,
+      spatialBlend: 0.68,
+      pitchMin: 0.97,
+      pitchMax: 1.03,
+    };
+    if (this.playBuffer('grapple', opts)) return;
+    this.playTone(280, 960, 0.13, 'sine', 0.34, 0, opts);
+    this.playNoise(0.08, 2800, 0.14, opts);
+  }
+
+  crystalHitAt(pos: THREE.Vector3) {
+    this.init();
+    const opts: PlayOpts = {
+      pos,
+      maxDistance: 115,
+      spatialBlend: 1.0,
+      pitchMin: 0.94,
+      pitchMax: 1.06,
+    };
+    if (this.playBuffer('crystal_hit', opts)) return;
+    this.playTone(1180, 460, 0.14, 'triangle', 0.32, 0, opts);
+    this.playNoise(0.09, 2400, 0.22, opts);
+  }
+
+  crystalBreakAt(pos: THREE.Vector3) {
+    this.init();
+    const opts: PlayOpts = {
+      pos,
+      maxDistance: 115,
+      spatialBlend: 1.0,
+      pitchMin: 0.94,
+      pitchMax: 1.06,
+    };
+    if (this.playBuffer('crystal_break', opts)) return;
+    this.playTone(1520, 210, 0.36, 'sawtooth', 0.4, 0, opts);
+    this.playNoise(0.26, 1800, 0.34, opts);
+  }
+
+  landAt(pos: THREE.Vector3, intensity01: number, speed01: number, isLocal: boolean) {
+    this.init();
+    const clampedI = Math.max(0, Math.min(1, intensity01));
+    const clampedS = Math.max(0, Math.min(1, speed01));
+    const opts: PlayOpts = {
+      pos,
+      maxDistance: 55 + 60 * clampedS,
+      spatialBlend: isLocal ? 0.65 : 0.85,
+      volumeScale: 0.45 + 0.55 * clampedI,
+      pitchScale: 1.12 - 0.24 * clampedI,
+      pitchMin: 0.95,
+      pitchMax: 1.05,
+    };
+    if (this.playBuffer('land', opts)) return;
+    this.playTone(155, 48, 0.18, 'triangle', 0.42, 0, opts);
+    this.playNoise(0.16, 420, 0.32, opts);
+  }
+
+  captureExplosionAt(pos: THREE.Vector3) {
+    this.init();
+    const opts: PlayOpts = {
+      pos,
+      maxDistance: 320,
+      spatialBlend: 0.92,
+      pitchMin: 0.98,
+      pitchMax: 1.02,
+    };
+    if (this.playBuffer('capture', opts)) return;
+    this.playTone(140, 36, 0.5, 'sawtooth', 0.46, 0, opts);
+    this.playNoise(0.38, 420, 0.4, opts);
+  }
+
+  warpLaunch() {
+    this.init();
+    if (this.playBuffer('warp_launch', { pitchMin: 0.97, pitchMax: 1.03 })) return;
+    this.playTone(150, 1780, 0.85, 'sawtooth', 0.42);
+    this.playNoise(0.55, 1100, 0.2);
+  }
+
+  doubleJumpAt(pos: THREE.Vector3, isLocal: boolean) {
+    this.init();
+    const opts: PlayOpts = isLocal
+      ? { volumeScale: 0.95 }
+      : { pos, maxDistance: 60, spatialBlend: 0.85 };
+    this.playTone(340, 760, 0.14, 'sine', 0.26, 0, opts);
+    this.playNoise(0.09, 1400, 0.12, opts);
   }
 
   tokenClaim() {
@@ -191,11 +559,36 @@ class SoundEngine {
     this.playNoise(0.24, 1800, 0.35);
   }
 
+  shieldBreakAt(pos: THREE.Vector3) {
+    this.init();
+    const opts: PlayOpts = { pos, maxDistance: 220, spatialBlend: 0.92 };
+    this.playTone(1450, 190, 0.32, 'sawtooth', 0.42, 0, opts);
+    this.playNoise(0.24, 1800, 0.35, opts);
+  }
+
   sentinelExplode() {
     this.init();
+    void this.playBuffer('capture', { pitchScale: 0.78, volumeScale: 0.92 });
     this.playTone(140, 32, 0.55, 'sawtooth', 0.55);
     this.playTone(420, 65, 0.42, 'triangle', 0.4, 0.03);
     this.playNoise(0.45, 480, 0.45);
+  }
+
+  sentinelExplodeAt(pos: THREE.Vector3) {
+    this.init();
+    const opts: PlayOpts = {
+      pos,
+      maxDistance: 320,
+      spatialBlend: 0.92,
+      pitchScale: 0.78,
+      pitchMin: 0.97,
+      pitchMax: 1.03,
+      volumeScale: 0.95,
+    };
+    void this.playBuffer('capture', opts);
+    this.playTone(140, 32, 0.55, 'sawtooth', 0.5, 0, opts);
+    this.playTone(420, 65, 0.42, 'triangle', 0.35, 0.03, opts);
+    this.playNoise(0.45, 480, 0.4, opts);
   }
 }
 
